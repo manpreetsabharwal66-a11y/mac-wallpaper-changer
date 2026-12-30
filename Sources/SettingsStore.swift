@@ -80,15 +80,22 @@ final class SettingsStore: ObservableObject {
     @Published var launchAtLoginError: String?
     @Published private(set) var hasWallhavenAPIKey: Bool
     @Published var wallhavenAPIKeyError: String?
+    @Published private(set) var hasUnsplashKey: Bool
+    @Published var unsplashKeyError: String?
+    private let unsplashKeychain: KeychainStore
 
     private let settingsFileURL: URL
     private let wallhavenKeychain: KeychainStore
 
     init(
         settingsFileURL: URL? = nil,
-        wallhavenKeychain: KeychainStore = KeychainStore()
+        wallhavenKeychain: KeychainStore = KeychainStore(),
+        unsplashKeychain: KeychainStore = KeychainStore(account: KeychainStore.unsplashAccount),
+        syncLoginItem: Bool = true
     ) {
         self.wallhavenKeychain = wallhavenKeychain
+        self.unsplashKeychain = unsplashKeychain
+        self.hasUnsplashKey = unsplashKeychain.hasStoredValue()
         if let customURL = settingsFileURL {
             self.settingsFileURL = customURL
         } else {
@@ -107,21 +114,23 @@ final class SettingsStore: ObservableObject {
             loaded.wallhavenPurity = .safe
         }
 
-        // Keep launchAtLogin in sync with the LaunchAgent file on disk, and upgrade old startup files.
-        let agentExists = LaunchAtLoginManager.isEnabled
-        if loaded.launchAtLogin && !agentExists {
-            do {
-                try LaunchAtLoginManager.setEnabled(true)
-            } catch {
-                loaded.launchAtLogin = false
-            }
-        } else if !loaded.launchAtLogin && agentExists {
-            loaded.launchAtLogin = true
-            if LaunchAtLoginManager.needsUpdate() {
+        if syncLoginItem {
+            // Keep launchAtLogin in sync with the LaunchAgent file on disk, and upgrade old startup files.
+            let agentExists = LaunchAtLoginManager.isEnabled
+            if loaded.launchAtLogin && !agentExists {
+                do {
+                    try LaunchAtLoginManager.setEnabled(true)
+                } catch {
+                    loaded.launchAtLogin = false
+                }
+            } else if !loaded.launchAtLogin && agentExists {
+                loaded.launchAtLogin = true
+                if LaunchAtLoginManager.needsUpdate() {
+                    try? LaunchAtLoginManager.setEnabled(true)
+                }
+            } else if loaded.launchAtLogin && agentExists && LaunchAtLoginManager.needsUpdate() {
                 try? LaunchAtLoginManager.setEnabled(true)
             }
-        } else if loaded.launchAtLogin && agentExists && LaunchAtLoginManager.needsUpdate() {
-            try? LaunchAtLoginManager.setEnabled(true)
         }
 
         self.settings = loaded
@@ -249,9 +258,48 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    func setSafeSearchEnabled(_ enabled: Bool) {
-        guard settings.safeSearchEnabled != enabled else { return }
-        settings.safeSearchEnabled = enabled
+    func setWallhavenFilters(_ filters: WallhavenFilters) {
+        guard !filters.categories.isEmpty, settings.wallhavenFilters != filters else { return }
+        settings.wallhavenFilters = filters
+        saveToDisk()
+    }
+
+    func unsplashAccessKey() -> String? {
+        unsplashKeychain.loadString()
+    }
+
+    @discardableResult
+    func saveUnsplashKey(_ input: String) -> Bool {
+        do {
+            let key = try UnsplashClient.checkedKey(input)
+            try unsplashKeychain.saveString(key)
+            hasUnsplashKey = true
+            unsplashKeyError = nil
+            return true
+        } catch {
+            unsplashKeyError = error.localizedDescription
+            return false
+        }
+    }
+
+    func clearUnsplashKey() {
+        do {
+            try unsplashKeychain.delete()
+            hasUnsplashKey = false
+            unsplashKeyError = nil
+        } catch {
+            unsplashKeyError = error.localizedDescription
+        }
+    }
+
+    func forgetWallpaper(at path: String) {
+        var updated = settings
+        updated.favoritePaths.removeAll { $0 == path }
+        if updated.pinnedWallpaperPath == path { updated.pinnedWallpaperPath = nil }
+        if updated.lastSequentialPath == path { updated.lastSequentialPath = nil }
+        updated.activeWallpaperPathsByScreen = updated.activeWallpaperPathsByScreen.filter { $0.value != path }
+        guard updated != settings else { return }
+        settings = updated
         saveToDisk()
     }
 

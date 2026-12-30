@@ -27,7 +27,7 @@ enum ChangeInterval: String, CaseIterable, Codable, Identifiable {
 
 enum WallpaperSource: String, CaseIterable, Codable, Identifiable, Sendable {
     case wallhaven
-    case bing
+    case unsplash
 
     var id: String { rawValue }
 
@@ -35,8 +35,8 @@ enum WallpaperSource: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .wallhaven:
             return "Wallhaven"
-        case .bing:
-            return "Bing"
+        case .unsplash:
+            return "Unsplash"
         }
     }
 }
@@ -45,6 +45,8 @@ struct WallpaperItem: Identifiable, Hashable, Codable {
     let path: String
     let fileName: String
     let modificationDate: Date
+    var fileNumber: UInt64? = nil
+    var credit: PhotoCredit? = nil
 
     var id: String { path }
 
@@ -63,7 +65,7 @@ struct AppSettings: Codable, Equatable {
     var launchAtLogin: Bool
     var wallpaperSource: WallpaperSource
     var wallhavenPurity: WallhavenPurity
-    var safeSearchEnabled: Bool
+    var wallhavenFilters = WallhavenFilters()
     var favoritePaths: [String]
     var pinnedWallpaperPath: String?
     var activeWallpaperPathsByScreen: [String: String]
@@ -80,7 +82,7 @@ struct AppSettings: Codable, Equatable {
         case launchAtLogin
         case wallpaperSource
         case wallhavenPurity
-        case safeSearchEnabled
+        case wallhavenFilters
         case favoritePaths
         case pinnedWallpaperPath
         case activeWallpaperPathsByScreen
@@ -98,7 +100,6 @@ struct AppSettings: Codable, Equatable {
         launchAtLogin: Bool,
         wallpaperSource: WallpaperSource = .wallhaven,
         wallhavenPurity: WallhavenPurity = .safe,
-        safeSearchEnabled: Bool = true,
         favoritePaths: [String],
         pinnedWallpaperPath: String?,
         activeWallpaperPathsByScreen: [String: String],
@@ -114,7 +115,6 @@ struct AppSettings: Codable, Equatable {
         self.launchAtLogin = launchAtLogin
         self.wallpaperSource = wallpaperSource
         self.wallhavenPurity = wallhavenPurity
-        self.safeSearchEnabled = safeSearchEnabled
         self.favoritePaths = favoritePaths
         self.pinnedWallpaperPath = pinnedWallpaperPath
         self.activeWallpaperPathsByScreen = activeWallpaperPathsByScreen
@@ -135,7 +135,8 @@ struct AppSettings: Codable, Equatable {
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
         self.wallpaperSource = (try? container.decodeIfPresent(WallpaperSource.self, forKey: .wallpaperSource)) ?? defaults.wallpaperSource
         self.wallhavenPurity = (try? container.decodeIfPresent(WallhavenPurity.self, forKey: .wallhavenPurity)) ?? defaults.wallhavenPurity
-        self.safeSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .safeSearchEnabled) ?? defaults.safeSearchEnabled
+        self.wallhavenFilters = (try? container.decode(WallhavenFilters.self, forKey: .wallhavenFilters)) ?? WallhavenFilters()
+        if wallhavenFilters.categories.isEmpty { wallhavenFilters.categories = Set(WallhavenCategory.allCases) }
         self.favoritePaths = try container.decodeIfPresent([String].self, forKey: .favoritePaths) ?? defaults.favoritePaths
         self.pinnedWallpaperPath = try container.decodeIfPresent(String.self, forKey: .pinnedWallpaperPath)
         self.activeWallpaperPathsByScreen = try container.decodeIfPresent([String: String].self, forKey: .activeWallpaperPathsByScreen) ?? defaults.activeWallpaperPathsByScreen
@@ -160,7 +161,6 @@ struct AppSettings: Codable, Equatable {
             launchAtLogin: false,
             wallpaperSource: .wallhaven,
             wallhavenPurity: .safe,
-            safeSearchEnabled: true,
             favoritePaths: [],
             pinnedWallpaperPath: nil,
             activeWallpaperPathsByScreen: [:],

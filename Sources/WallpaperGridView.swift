@@ -17,108 +17,14 @@ enum WallpaperGridFilter: String, CaseIterable, Identifiable {
     }
 }
 
-private struct TileClickCatcher: NSViewRepresentable {
-    let excludeTopRightCorner: Bool
-    let onSingleClick: () -> Void
-    let onDoubleClick: (NSScreen?) -> Void
-
-    func makeNSView(context: Context) -> TileClickNSView {
-        let view = TileClickNSView()
-        view.excludeTopRightCorner = excludeTopRightCorner
-        view.onSingleClick = onSingleClick
-        view.onDoubleClick = onDoubleClick
-        return view
-    }
-
-    func updateNSView(_ nsView: TileClickNSView, context: Context) {
-        nsView.excludeTopRightCorner = excludeTopRightCorner
-        nsView.onSingleClick = onSingleClick
-        nsView.onDoubleClick = onDoubleClick
-    }
-}
-
-private final class TileClickNSView: NSView {
-    var excludeTopRightCorner = false
-    var onSingleClick: (() -> Void)?
-    var onDoubleClick: ((NSScreen?) -> Void)?
-
-    private var pendingSingleClick: DispatchWorkItem?
-    private var trackingMouseDown = false
-
-    override var isFlipped: Bool { true }
-    override var isOpaque: Bool { false }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let local = convert(point, from: superview)
-        guard bounds.contains(local) else { return nil }
-        if excludeTopRightCorner {
-            let starArea = NSRect(x: bounds.width - 42, y: 0, width: 42, height: 42)
-            if starArea.contains(local) {
-                return nil
-            }
-        }
-        return self
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard event.buttonNumber == 0 else {
-            super.mouseDown(with: event)
-            return
-        }
-        trackingMouseDown = true
-        if event.clickCount >= 2 {
-            pendingSingleClick?.cancel()
-            pendingSingleClick = nil
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard trackingMouseDown, event.buttonNumber == 0 else {
-            super.mouseUp(with: event)
-            return
-        }
-        trackingMouseDown = false
-
-        let location = convert(event.locationInWindow, from: nil)
-        guard bounds.contains(location) else {
-            pendingSingleClick?.cancel()
-            pendingSingleClick = nil
-            return
-        }
-
-        if event.clickCount == 1 {
-            pendingSingleClick?.cancel()
-            let workItem = DispatchWorkItem { [weak self] in
-                self?.pendingSingleClick = nil
-                self?.onSingleClick?()
-            }
-            pendingSingleClick = workItem
-            let delay = min(max(NSEvent.doubleClickInterval, 0.18), 0.35)
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
-        } else if event.clickCount == 2 {
-            pendingSingleClick?.cancel()
-            pendingSingleClick = nil
-            onDoubleClick?(window?.screen)
-        } else {
-            pendingSingleClick?.cancel()
-            pendingSingleClick = nil
-        }
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil {
-            pendingSingleClick?.cancel()
-            pendingSingleClick = nil
-        }
-        super.viewWillMove(toWindow: newWindow)
-    }
-
-    deinit {
-        pendingSingleClick?.cancel()
+private extension View {
+    func previewClicks(_ open: @escaping () -> Void) -> some View {
+        contentShape(Rectangle())
+            .onTapGesture(count: 2, perform: open)
+            .onTapGesture(count: 1, perform: open)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open() }
+            .help("Double-click for full resolution")
     }
 }
 
@@ -215,16 +121,10 @@ private struct SearchResultTile: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             ZStack {
-                // Clicking the preview image opens the bigger preview sheet.
-                Button {
-                    onOpenPreview()
-                } label: {
-                    RemoteThumbnailImage(url: result.thumbnailURL, cache: thumbnailCache)
-                        .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("Click to open larger preview")
+                RemoteThumbnailImage(url: result.thumbnailURL, cache: thumbnailCache)
+                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .previewClicks(onOpenPreview)
 
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: borderWidth)
@@ -280,6 +180,9 @@ private struct SearchResultTile: View {
             .scaleEffect(isHovering && !reduceMotion ? 1.012 : 1.0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovering)
 
+            if let credit = result.credit {
+                PhotoCreditView(credit: credit)
+            }
             // Footer with source domain and independent "Open page" link button
             HStack(spacing: 6) {
                 Text(result.pageHostDisplay)
@@ -322,7 +225,7 @@ struct WallpaperGridTile: View {
     let isCurrent: Bool
     let isKept: Bool
     let onOpenPreview: () -> Void
-    let onDoubleClick: (NSScreen?) -> Void
+    let onTrash: () -> Void
     let onToggleFavorite: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -354,13 +257,7 @@ struct WallpaperGridTile: View {
                 )
                 .aspectRatio(16.0 / 10.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(
-                    TileClickCatcher(
-                        excludeTopRightCorner: isFavorite || isHovering,
-                        onSingleClick: onOpenPreview,
-                        onDoubleClick: onDoubleClick
-                    )
-                )
+                .previewClicks(onOpenPreview)
                 .overlay(
                     RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(borderColor, lineWidth: borderWidth)
@@ -412,12 +309,28 @@ struct WallpaperGridTile: View {
             .scaleEffect(isHovering && !reduceMotion ? 1.012 : 1.0)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovering)
 
-            Text(item.fileName)
-                .font(.caption)
-                .foregroundStyle((isKept || isCurrent) ? .primary : .secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, 2)
+            HStack(spacing: 6) {
+                Text(item.fileName)
+                    .font(.caption)
+                    .foregroundStyle((isKept || isCurrent) ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                Button(action: onTrash) {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Move to Trash…")
+                .accessibilityLabel("Move to Trash")
+            }
+            .padding(.horizontal, 2)
+            if let credit = item.credit { PhotoCreditView(credit: credit) }
+        }
+        .contextMenu {
+            Button("Preview", action: onOpenPreview)
+            Button("Move to Trash…", role: .destructive, action: onTrash)
         }
         .onHover { hovering in
             isHovering = hovering
@@ -435,6 +348,8 @@ struct WallpaperGridView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @ViewState private var trashCandidate: WallpaperItem?
+    @ViewState private var trashError: String?
     @ViewState private var previewItem: WallpaperItem?
     @ViewState private var previewSearchResult: WallpaperSearchResult?
     @ViewState private var filter: WallpaperGridFilter = .all
@@ -499,6 +414,26 @@ struct WallpaperGridView: View {
                 .background(canvasBackground)
         }
         .ignoresSafeArea(.container, edges: .top)
+        .alert("Move wallpaper to Trash?", isPresented: Binding(
+            get: { trashCandidate != nil },
+            set: { if !$0 { trashCandidate = nil } }
+        ), presenting: trashCandidate) { item in
+            Button("Cancel", role: .cancel) {}
+            Button("Move to Trash", role: .destructive) {
+                do { try library.moveToTrash(item) }
+                catch { trashError = error.localizedDescription }
+            }
+        } message: { item in
+            Text("“\(item.fileName)” will be removed from this folder. You can restore it from Trash.")
+        }
+        .alert("Couldn’t move wallpaper to Trash", isPresented: Binding(
+            get: { trashError != nil },
+            set: { if !$0 { trashError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(trashError ?? "")
+        }
         .sheet(item: $previewItem) { item in
             WallpaperPreviewView(
                 item: item,
@@ -568,6 +503,8 @@ struct WallpaperGridView: View {
                         }
                     }
 
+                    if let credit = activeWallpaperItem?.credit { PhotoCreditView(credit: credit) }
+
                     Button {
                         engine.nextWallpaper()
                     } label: {
@@ -598,7 +535,12 @@ struct WallpaperGridView: View {
                 SidebarPanelCard(title: "Download", systemImage: "arrow.down.circle") {
                     Picker("Source", selection: Binding(
                         get: { settingsStore.settings.wallpaperSource },
-                        set: { settingsStore.setWallpaperSource($0) }
+                        set: { source in
+                            apiKeyInput = ""
+                            isEditingAPIKey = false
+                            downloader.closeSearchResults()
+                            settingsStore.setWallpaperSource(source)
+                        }
                     )) {
                         ForEach(WallpaperSource.allCases) { source in
                             Text(source.displayName).tag(source)
@@ -627,17 +569,10 @@ struct WallpaperGridView: View {
                         .pickerStyle(.segmented)
                         .disabled(downloader.isBusy)
 
-                        wallhavenAPIKeySection
-                    } else {
-                        SidebarSwitchRow(
-                            title: "Safe search",
-                            isOn: Binding(
-                                get: { settingsStore.settings.safeSearchEnabled },
-                                set: { settingsStore.setSafeSearchEnabled($0) }
-                            )
-                        )
-                        .disabled(downloader.isBusy)
+                        wallhavenFilters
+                            .disabled(downloader.isBusy)
                     }
+                    apiKeySection
 
                     // Search field with icon and clear button
                     HStack(spacing: 6) {
@@ -878,9 +813,48 @@ struct WallpaperGridView: View {
         }
     }
 
-    private var wallhavenAPIKeySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if settingsStore.hasWallhavenAPIKey && !isEditingAPIKey {
+    private var wallhavenFilters: some View {
+        let filters = settingsStore.settings.wallhavenFilters
+        return VStack(alignment: .leading, spacing: 8) {
+            Picker("Sort by", selection: Binding(
+                get: { filters.sorting },
+                set: { sort in
+                    var updated = filters
+                    updated.sorting = sort
+                    settingsStore.setWallhavenFilters(updated)
+                }
+            )) {
+                ForEach(WallhavenSort.allCases, id: \.self) { sort in
+                    Text(sort.rawValue.capitalized).tag(sort)
+                }
+            }
+            .controlSize(.small)
+            HStack(spacing: 8) {
+                ForEach(WallhavenCategory.allCases, id: \.self) { category in
+                    Toggle(category.rawValue.capitalized, isOn: Binding(
+                        get: { filters.categories.contains(category) },
+                        set: { enabled in
+                            var updated = filters
+                            if enabled { updated.categories.insert(category) }
+                            else { updated.categories.remove(category) }
+                            settingsStore.setWallhavenFilters(updated)
+                        }
+                    ))
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .disabled(filters.categories == [category])
+                }
+            }
+        }
+    }
+
+    private var isUnsplash: Bool { settingsStore.settings.wallpaperSource == .unsplash }
+
+    private var apiKeySection: some View {
+        let saved = isUnsplash ? settingsStore.hasUnsplashKey : settingsStore.hasWallhavenAPIKey
+        let label = isUnsplash ? "Unsplash Access Key" : (saved ? "Update Wallhaven API key" : "Wallhaven API key (for NSFW)")
+        return VStack(alignment: .leading, spacing: 6) {
+            if saved && !isEditingAPIKey {
                 HStack(spacing: 6) {
                     Image(systemName: "key.fill")
                         .font(.system(size: 10.5))
@@ -899,7 +873,9 @@ struct WallpaperGridView: View {
                     .disabled(downloader.isBusy)
 
                     Button("Remove") {
-                        settingsStore.clearWallhavenAPIKey()
+                        if isUnsplash { settingsStore.clearUnsplashKey() }
+                        else { settingsStore.clearWallhavenAPIKey() }
+                        downloader.closeSearchResults()
                         apiKeyInput = ""
                         isEditingAPIKey = false
                     }
@@ -914,13 +890,13 @@ struct WallpaperGridView: View {
                         Image(systemName: "lock.shield")
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
-                        Text(settingsStore.hasWallhavenAPIKey ? "Update Wallhaven API key" : "Wallhaven API key (for NSFW)")
+                        Text(label)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 6) {
-                        SecureField("Paste API key", text: $apiKeyInput)
+                        SecureField(isUnsplash ? "Paste Access Key" : "Paste API key", text: $apiKeyInput)
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.small)
                             .disabled(downloader.isBusy)
@@ -938,14 +914,15 @@ struct WallpaperGridView: View {
                             Button("Cancel") {
                                 apiKeyInput = ""
                                 isEditingAPIKey = false
-                                settingsStore.wallhavenAPIKeyError = nil
+                                if isUnsplash { settingsStore.unsplashKeyError = nil }
+                                else { settingsStore.wallhavenAPIKeyError = nil }
                             }
                             .controlSize(.small)
                         }
                     }
 
-                    if !settingsStore.hasWallhavenAPIKey {
-                        Text("Stored in macOS Keychain. Add a key to show NSFW.")
+                    if !saved {
+                        Text(isUnsplash ? "Use your own approved app’s Access Key. Stored in macOS Keychain." : "Stored in macOS Keychain. Add a key to show NSFW.")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -953,7 +930,7 @@ struct WallpaperGridView: View {
                 }
             }
 
-            if let keyError = settingsStore.wallhavenAPIKeyError {
+            if let keyError = isUnsplash ? settingsStore.unsplashKeyError : settingsStore.wallhavenAPIKeyError {
                 Text(keyError)
                     .font(.caption2)
                     .foregroundStyle(.red)
@@ -968,7 +945,8 @@ struct WallpaperGridView: View {
     }
 
     private func saveEnteredAPIKey() {
-        if settingsStore.saveWallhavenAPIKey(apiKeyInput) {
+        let saved = isUnsplash ? settingsStore.saveUnsplashKey(apiKeyInput) : settingsStore.saveWallhavenAPIKey(apiKeyInput)
+        if saved {
             apiKeyInput = ""
             isEditingAPIKey = false
         }
@@ -1002,11 +980,14 @@ struct WallpaperGridView: View {
                         .foregroundStyle(.secondary)
                     Text("No results to show")
                         .font(.title3.weight(.semibold))
-                    Text(downloader.errorMessage ?? "Try different keywords or switch wallpaper sources.")
+                    Text(downloader.errorMessage ?? downloader.statusMessage ?? "Try different keywords or switch wallpaper sources.")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 400)
+                    if downloader.canLoadMore && downloader.errorMessage == nil {
+                        Button("Show 10 More") { downloader.loadMoreResults() }
+                    }
                     Button("Back to Wallpapers") {
                         downloader.closeSearchResults()
                     }
@@ -1052,7 +1033,7 @@ struct WallpaperGridView: View {
                                     } else {
                                         Image(systemName: "plus.circle")
                                     }
-                                    Text("Show 10 more")
+                                    Text("Show 10 More")
                                 }
                                 .padding(.horizontal, 6)
                             }
@@ -1071,6 +1052,7 @@ struct WallpaperGridView: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Search Results")
+                            .lineLimit(1)
                             .font(.system(size: 16, weight: .semibold))
                         Text("\(downloader.activeSearchSource.displayName) · \"\(downloader.activeSearchTitle)\" · \(downloader.searchResults.count) shown")
                             .font(.caption)
@@ -1080,6 +1062,19 @@ struct WallpaperGridView: View {
                     }
 
                     Spacer()
+
+                    Button {
+                        downloader.refreshResults()
+                    } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Label("Refresh", systemImage: "arrow.clockwise").fixedSize()
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .accessibilityLabel("Refresh")
+                    .help("Refresh with a new selection (⌘R)")
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(downloader.isBusy)
 
                     if !downloader.selectableResults.isEmpty {
                         if downloader.selectedCount > 0 {
@@ -1187,9 +1182,7 @@ struct WallpaperGridView: View {
                                     onOpenPreview: {
                                         previewItem = item
                                     },
-                                    onDoubleClick: { windowScreen in
-                                        engine.setWallpaperFromDoubleClick(item, preferredScreen: windowScreen)
-                                    },
+                                    onTrash: { trashCandidate = item },
                                     onToggleFavorite: {
                                         settingsStore.toggleFavorite(item.path)
                                     }
@@ -1271,7 +1264,7 @@ struct WallpaperGridView: View {
             Text("Your wallpaper folder is empty")
                 .font(.title3.weight(.semibold))
 
-            Text("Add JPG, PNG, or HEIC pictures to \(folderDisplayName), or search Wallhaven and Bing in the sidebar.")
+            Text("Add JPG, PNG, or HEIC pictures to \(folderDisplayName), or search Wallhaven and Unsplash in the sidebar.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

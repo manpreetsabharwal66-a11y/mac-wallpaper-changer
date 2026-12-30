@@ -32,7 +32,7 @@ struct WallpaperThumbnailImage: View {
             .onAppear {
                 startLoading()
             }
-            .onChange(of: item.id) { _ in
+            .onChange(of: item) { _ in
                 startLoading()
             }
             .onDisappear {
@@ -76,8 +76,6 @@ struct WallpaperPreviewView: View {
 
     @ViewState private var previewImage: NSImage?
     @ViewState private var isLoading: Bool = true
-    @ViewState private var loadOperation: Operation?
-    @ViewState private var pixelDimensionsText: String?
 
     private var isFavorite: Bool {
         settingsStore.isFavorite(item.path)
@@ -115,10 +113,13 @@ struct WallpaperPreviewView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
 
-                    if let pixelDimensionsText {
-                        Text(pixelDimensionsText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    HStack {
+                        if let previewImage {
+                            Text("\(Int(previewImage.size.width)) × \(Int(previewImage.size.height))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let credit = item.credit { PhotoCreditView(credit: credit) }
                     }
                 }
 
@@ -148,23 +149,11 @@ struct WallpaperPreviewView: View {
                 stageBackground
 
                 if let previewImage {
-                    Image(nsImage: previewImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
-                                    lineWidth: 1
-                                )
-                        )
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.55 : 0.20), radius: 22, x: 0, y: 10)
-                        .padding(26)
+                    PhotoStage(image: previewImage)
                 } else if isLoading {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("Loading preview…")
+                        Text("Loading full resolution…")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -206,6 +195,13 @@ struct WallpaperPreviewView: View {
                 .controlSize(.large)
                 .help(isFavorite ? "Remove from Favorites" : "Add to Favorites")
 
+                Button("Set Wallpaper") {
+                    engine.setWallpaperNow(item, preferredScreen: NSApp.keyWindow?.screen)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .help("Apply now and keep your automatic change settings")
+
                 Button {
                     engine.keepWallpaper(item)
                 } label: {
@@ -223,74 +219,14 @@ struct WallpaperPreviewView: View {
             .background(.bar)
         }
         .frame(minWidth: 720, idealWidth: 880, maxWidth: 1180, minHeight: 540, idealHeight: 650, maxHeight: 860)
-        .onAppear {
-            loadPreview()
-            loadPixelDimensions()
-        }
-        .onChange(of: item.id) { _ in
-            loadPreview()
-            loadPixelDimensions()
-        }
-        .onDisappear {
-            loadOperation?.cancel()
-            loadOperation = nil
-        }
-    }
-
-    private func loadPreview() {
-        loadOperation?.cancel()
-        loadOperation = nil
-
-        if let highRes = library.thumbnailCache.cachedThumbnail(for: item, maxPixelSize: 1800) {
-            previewImage = highRes
-            isLoading = false
-            return
-        }
-
-        if let smallCached = library.thumbnailCache.cachedThumbnail(for: item, maxPixelSize: 480) {
-            previewImage = smallCached
-            isLoading = false
-        } else {
-            previewImage = nil
+        .task(id: item) {
             isLoading = true
-        }
-
-        let targetPath = item.path
-        loadOperation = library.thumbnailCache.loadThumbnail(for: item, maxPixelSize: 1800) { loaded in
-            guard item.path == targetPath else { return }
-            if let loaded {
-                previewImage = loaded
-            }
+            previewImage = nil
+            let fullImage = await FullResolutionImage.load(item.url)
+            guard !Task.isCancelled else { return }
+            previewImage = fullImage
             isLoading = false
         }
-    }
-
-    private func loadPixelDimensions() {
-        let url = item.url
-        let targetPath = item.path
-        pixelDimensionsText = nil
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let dimensions = Self.readPixelDimensions(at: url)
-            DispatchQueue.main.async {
-                guard item.path == targetPath else { return }
-                if let dimensions {
-                    pixelDimensionsText = "\(dimensions.width) × \(dimensions.height)"
-                }
-            }
-        }
-    }
-
-    private nonisolated static func readPixelDimensions(at url: URL) -> (width: Int, height: Int)? {
-        let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0 else {
-            return nil
-        }
-        return (width, height)
     }
 }
 
@@ -303,7 +239,6 @@ struct SearchResultPreviewView: View {
 
     @ViewState private var previewImage: NSImage?
     @ViewState private var isLoadingFull: Bool = true
-    @ViewState private var didFailLoad: Bool = false
 
     private var isSelected: Bool {
         downloader.isSelected(result)
@@ -330,11 +265,11 @@ struct SearchResultPreviewView: View {
                     HStack(spacing: 6) {
                         Text(result.dimensionsText)
                         Text("·")
-                        Text(result.source.displayName)
-                        Text("·")
-                        Text(result.pageHostDisplay)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        if let credit = result.credit {
+                            PhotoCreditView(credit: credit)
+                        } else {
+                            Text(result.source.displayName)
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -366,39 +301,11 @@ struct SearchResultPreviewView: View {
                 stageBackground
 
                 if let previewImage {
-                    Image(nsImage: previewImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(
-                                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
-                                    lineWidth: 1
-                                )
-                        )
-                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.55 : 0.20), radius: 22, x: 0, y: 10)
-                        .padding(26)
-
-                    if isLoadingFull {
-                        VStack {
-                            Spacer()
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                Text("Loading full preview…")
-                                    .font(.caption)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.bottom, 14)
-                        }
-                    }
+                    PhotoStage(image: previewImage)
                 } else if isLoadingFull {
                     VStack(spacing: 10) {
                         ProgressView()
-                        Text("Loading preview…")
+                        Text("Loading full resolution…")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -484,25 +391,12 @@ struct SearchResultPreviewView: View {
         }
         .frame(minWidth: 720, idealWidth: 900, maxWidth: 1180, minHeight: 540, idealHeight: 660, maxHeight: 860)
         .task(id: result.id) {
-            didFailLoad = false
             isLoadingFull = true
-            if let cachedThumb = downloader.thumbnailCache.cachedImage(for: result.thumbnailURL) {
-                previewImage = cachedThumb
-            } else {
-                previewImage = nil
-            }
-
-            if let loaded = await downloader.loadLargePreviewImage(for: result) {
-                if !Task.isCancelled {
-                    previewImage = loaded
-                    didFailLoad = false
-                }
-            } else if !Task.isCancelled && previewImage == nil {
-                didFailLoad = true
-            }
-            if !Task.isCancelled {
-                isLoadingFull = false
-            }
+            previewImage = nil
+            let fullImage = await downloader.loadLargePreviewImage(for: result)
+            guard !Task.isCancelled else { return }
+            previewImage = fullImage
+            isLoadingFull = false
         }
     }
 }

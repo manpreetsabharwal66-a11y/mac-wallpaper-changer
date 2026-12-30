@@ -9,11 +9,12 @@ struct WallpaperSearchResult: Identifiable, Hashable, Sendable {
     let source: WallpaperSource
     let imageURL: URL
     let thumbnailURL: URL
-    let previewURL: URL
     let pageURL: URL
     let width: Int
     let height: Int
     let title: String?
+    var credit: PhotoCredit? = nil
+    var downloadLocation: URL? = nil
 
     var dimensionsText: String {
         "\(width) × \(height)"
@@ -24,7 +25,21 @@ struct WallpaperSearchResult: Identifiable, Hashable, Sendable {
     }
 }
 
+struct SearchHistory: Codable {
+    var nextPage = 1
+    var displayed: [String] = []
+    var updated = Date()
+
+    static func key(source: WallpaperSource, keyword: String, purity: WallhavenPurity, filters: WallhavenFilters) -> String {
+        let normalized = keyword.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let scope = source == .wallhaven ? "\(purity.rawValue):\(filters.bitmask):\(filters.sorting.rawValue)" : ""
+        let query = "\(source.rawValue):\(scope):\(normalized)"
+        return Data(SHA256.hash(data: Data(query.utf8))).base64EncodedString()
+    }
+}
+
 struct DownloadHistoryData: Codable {
+    var searches: [String: SearchHistory] = [:]
     var downloadedURLs: [String]
     var downloadedContentHashes: [String]
     var completedPageOffsets: [String: Int]
@@ -41,6 +56,7 @@ struct DownloadHistoryData: Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        searches = try container.decodeIfPresent([String: SearchHistory].self, forKey: .searches) ?? [:]
         self.downloadedURLs = try container.decodeIfPresent([String].self, forKey: .downloadedURLs) ?? []
         self.downloadedContentHashes = try container.decodeIfPresent([String].self, forKey: .downloadedContentHashes) ?? []
         self.completedPageOffsets = try container.decodeIfPresent([String: Int].self, forKey: .completedPageOffsets) ?? [:]
@@ -51,6 +67,7 @@ final class DownloadHistoryStore {
     private let fileURL: URL
     private var downloadedURLSet: Set<String>
     private var downloadedHashSet: Set<String>
+    private var searches: [String: SearchHistory]
     private var completedPageOffsets: [String: Int]
 
     init(fileURL: URL? = nil) {
@@ -65,6 +82,7 @@ final class DownloadHistoryStore {
         }
 
         let loaded = Self.load(from: self.fileURL)
+        self.searches = loaded.searches
         self.downloadedURLSet = Set(loaded.downloadedURLs)
         self.downloadedHashSet = Set(loaded.downloadedContentHashes)
         self.completedPageOffsets = loaded.completedPageOffsets
@@ -86,16 +104,33 @@ final class DownloadHistoryStore {
         }
     }
 
+    func history(for key: String) -> SearchHistory {
+        searches[key] ?? SearchHistory()
+    }
+
+    func recordResults(_ ids: [String], for key: String, nextPage: Int, restart: Bool) {
+        var history = restart ? SearchHistory() : self.history(for: key)
+        history.displayed = Array((history.displayed + ids).suffix(2000))
+        history.nextPage = nextPage
+        history.updated = Date()
+        searches[key] = history
+        if searches.count > 80, let oldest = searches.min(by: { $0.value.updated < $1.value.updated }) {
+            searches.removeValue(forKey: oldest.key)
+        }
+        save()
+    }
+
     private func save() {
         do {
             let directory = fileURL.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-            let payload = DownloadHistoryData(
+            var payload = DownloadHistoryData(
                 downloadedURLs: downloadedURLSet.sorted(),
                 downloadedContentHashes: downloadedHashSet.sorted(),
                 completedPageOffsets: completedPageOffsets
             )
+            payload.searches = searches
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(payload)
@@ -194,16 +229,11 @@ private struct SearchSessionState {
     let source: WallpaperSource
     let keyword: String
     let wallhavenPurity: WallhavenPurity
-    let wallhavenAPIKey: String?
-    let bingSafeSearch: Bool
-
-    var nextWallhavenPage: Int = 1
-    var wallhavenLastPage: Int? = nil
-
-    var bingFilterIndex: Int = 0
-    var nextBingOffset: Int = 1
-    var bingConsecutiveEmptyPages: Int = 0
-
+    let filters: WallhavenFilters
+    let historyKey: String
+    var nextPage: Int
+    var previouslyShown: Set<String>
+    var repeats: [WallpaperSearchResult] = []
     var bufferedResults: [WallpaperSearchResult] = []
     var shownKeys: Set<String> = []
     var noMoreRemotePages: Bool = false
@@ -245,7 +275,7 @@ final class WallpaperDownloader: ObservableObject {
     private let settingsStore: SettingsStore
     private let library: WallpaperLibrary
     private let wallhavenClient: WallhavenClient
-    private let bingCrawler: BingImageCrawler
+    private let unsplashClient: UnsplashClient
     private let historyStore: DownloadHistoryStore
     private let imageSession: URLSession
 
@@ -256,16 +286,17 @@ final class WallpaperDownloader: ObservableObject {
         settingsStore: SettingsStore,
         library: WallpaperLibrary,
         wallhavenClient: WallhavenClient = WallhavenClient(),
-        bingCrawler: BingImageCrawler = BingImageCrawler(),
-        historyStore: DownloadHistoryStore = DownloadHistoryStore()
+        unsplashClient: UnsplashClient = UnsplashClient(),
+        historyStore: DownloadHistoryStore = DownloadHistoryStore(),
+        imageConfiguration: URLSessionConfiguration = .ephemeral
     ) {
         self.settingsStore = settingsStore
         self.library = library
         self.wallhavenClient = wallhavenClient
-        self.bingCrawler = bingCrawler
+        self.unsplashClient = unsplashClient
         self.historyStore = historyStore
 
-        let config = URLSessionConfiguration.ephemeral
+        let config = imageConfiguration
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieAcceptPolicy = .never
@@ -343,21 +374,29 @@ final class WallpaperDownloader: ObservableObject {
 
         let source = settingsStore.settings.wallpaperSource
         let purity = settingsStore.settings.wallhavenPurity
-        let apiKey = source == .wallhaven ? settingsStore.wallhavenAPIKey() : nil
-        let safeSearch = settingsStore.settings.safeSearchEnabled
+        let filters = settingsStore.settings.wallhavenFilters
+        if source == .unsplash && !settingsStore.hasUnsplashKey {
+            errorMessage = UnsplashError.missingKey.errorDescription
+            statusMessage = nil
+            return
+        }
 
-        if source == .wallhaven && purity.requiresAPIKey && (apiKey?.isEmpty ?? true) {
+        if source == .wallhaven && purity.requiresAPIKey && !settingsStore.hasWallhavenAPIKey {
             errorMessage = WallhavenError.missingAPIKey.errorDescription
             statusMessage = nil
             return
         }
 
+        let key = SearchHistory.key(source: source, keyword: keyword, purity: purity, filters: filters)
+        let history = historyStore.history(for: key)
         sessionState = SearchSessionState(
             source: source,
             keyword: keyword,
             wallhavenPurity: purity,
-            wallhavenAPIKey: apiKey,
-            bingSafeSearch: safeSearch
+            filters: filters,
+            historyKey: key,
+            nextPage: history.nextPage,
+            previouslyShown: Set(history.displayed)
         )
         searchResults = []
         selectedResultIDs = []
@@ -377,6 +416,12 @@ final class WallpaperDownloader: ObservableObject {
         }
     }
 
+    func refreshResults() {
+        guard !isBusy else { return }
+        searchQuery = activeSearchTitle
+        startSearch()
+    }
+
     func loadMoreResults() {
         guard !isBusy, let session = sessionState, session.hasMoreAvailable else { return }
 
@@ -394,6 +439,8 @@ final class WallpaperDownloader: ObservableObject {
     func closeSearchResults() {
         cancelCurrentOperation()
         isShowingSearchResults = false
+        errorMessage = nil
+        statusMessage = nil
     }
 
     func cancelCurrentOperation() {
@@ -412,14 +459,10 @@ final class WallpaperDownloader: ObservableObject {
     }
 
     func loadLargePreviewImage(for result: WallpaperSearchResult) async -> NSImage? {
-        if let loaded = await thumbnailCache.loadImage(from: result.previewURL) {
-            return loaded
-        }
-        if result.previewURL != result.imageURL,
-           let fullLoaded = await thumbnailCache.loadImage(from: result.imageURL) {
-            return fullLoaded
-        }
-        return await thumbnailCache.loadImage(from: result.thumbnailURL)
+        guard let (data, response) = try? await imageSession.data(from: result.imageURL),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              !Task.isCancelled else { return nil }
+        return await FullResolutionImage.decode(data)
     }
 
     func downloadSingle(_ result: WallpaperSearchResult) {
@@ -508,62 +551,57 @@ final class WallpaperDownloader: ObservableObject {
         var pagesFetchedThisCall = 0
         var lastError: Error?
 
-        // First drain any buffered candidates from the previous API/HTML page.
+        // Shuffle within each relevance-ranked page, keeping higher-ranked pages first.
+        // A new search resumes at the first page with unshown candidates.
         drainBuffer(from: &session, into: &newBatch, limit: batchLimit)
-
         while newBatch.count < batchLimit && !session.noMoreRemotePages && pagesFetchedThisCall < Self.maxPagesPerBatchFetch {
             if Task.isCancelled { break }
             pagesFetchedThisCall += 1
-
             do {
-                let pageItems: [WallpaperSearchResult]
-                switch session.source {
-                case .wallhaven:
-                    pageItems = try await fetchNextWallhavenPage(session: &session)
-                case .bing:
-                    pageItems = try await fetchNextBingPage(session: &session)
-                }
-
-                for item in pageItems {
-                    guard !historyStore.hasDownloadedURL(item.id) else { continue }
-                    guard !session.shownKeys.contains(item.id) else { continue }
-                    if newBatch.count < batchLimit {
-                        session.shownKeys.insert(item.id)
-                        newBatch.append(item)
+                let page = try await fetchPage(for: session)
+                session.noMoreRemotePages = session.nextPage >= page.lastPage
+                session.nextPage += 1
+                let sortedByFavorites = session.source == .wallhaven && session.filters.sorting == .favorites
+                for item in sortedByFavorites ? page.items : page.items.shuffled() {
+                    guard !historyStore.hasDownloadedURL(item.id),
+                          session.shownKeys.insert(item.id).inserted else { continue }
+                    if session.previouslyShown.contains(item.id) {
+                        session.repeats.append(item)
                     } else {
                         session.bufferedResults.append(item)
                     }
                 }
-            } catch is CancellationError {
-                break
+                drainBuffer(from: &session, into: &newBatch, limit: batchLimit)
             } catch {
                 lastError = error
                 break
             }
         }
 
-        // Update pagination availability cleanly (keeping buffered items available even on the last remote page).
-        switch session.source {
-        case .wallhaven:
-            if let lastPage = session.wallhavenLastPage, session.nextWallhavenPage > lastPage {
-                session.noMoreRemotePages = true
-            }
-        case .bing:
-            if session.bingFilterIndex >= 2 {
-                session.noMoreRemotePages = true
-            }
-        }
-
-        sessionState = session
-        canLoadMore = session.hasMoreAvailable
-
-        if Task.isCancelled {
+        guard !Task.isCancelled else {
             statusMessage = "Search stopped."
             return
         }
 
-        if !newBatch.isEmpty {
-            searchResults.append(contentsOf: newBatch)
+        // Only recycle seen photos after exhausting the query, never within Show 10 More.
+        let restart = !isLoadMore && newBatch.isEmpty && session.noMoreRemotePages && !session.repeats.isEmpty
+        if restart {
+            session.bufferedResults = session.repeats
+            session.previouslyShown.removeAll()
+            drainBuffer(from: &session, into: &newBatch, limit: batchLimit)
+        }
+        session.repeats.removeAll()
+        sessionState = session
+        canLoadMore = session.hasMoreAvailable
+        searchResults.append(contentsOf: newBatch)
+        if lastError == nil || !newBatch.isEmpty {
+            let resumePage = session.noMoreRemotePages || restart ? 1 :
+                max(1, session.nextPage - (session.bufferedResults.isEmpty ? 0 : 1))
+            historyStore.recordResults(newBatch.map(\.id), for: session.historyKey, nextPage: resumePage, restart: restart)
+        }
+        if restart {
+            statusMessage = "All matches have been shown. Showing previously seen photos in a new order."
+            return
         }
 
         if let lastError {
@@ -578,10 +616,9 @@ final class WallpaperDownloader: ObservableObject {
         }
 
         if newBatch.isEmpty {
-            if isLoadMore {
-                sessionState?.noMoreRemotePages = true
-                sessionState?.bufferedResults.removeAll()
-                canLoadMore = false
+            if canLoadMore {
+                statusMessage = "No unseen matches in these pages. Try Show 10 More to continue."
+            } else if isLoadMore {
                 statusMessage = "No more new 4K landscape wallpapers found for \"\(session.keyword)\"."
             } else {
                 errorMessage = "No new 4K landscape wallpapers found on \(session.source.displayName) for \"\(session.keyword)\"."
@@ -602,135 +639,42 @@ final class WallpaperDownloader: ObservableObject {
         into batch: inout [WallpaperSearchResult],
         limit: Int
     ) {
-        var remaining: [WallpaperSearchResult] = []
-        for item in session.bufferedResults {
-            guard !historyStore.hasDownloadedURL(item.id) else { continue }
-            guard !session.shownKeys.contains(item.id) else { continue }
-            if batch.count < limit {
-                session.shownKeys.insert(item.id)
-                batch.append(item)
-            } else {
-                remaining.append(item)
-            }
+        while batch.count < limit, !session.bufferedResults.isEmpty {
+            let item = session.bufferedResults.removeFirst()
+            if !historyStore.hasDownloadedURL(item.id) { batch.append(item) }
         }
-        session.bufferedResults = remaining
     }
 
-    private func fetchNextWallhavenPage(
-        session: inout SearchSessionState
-    ) async throws -> [WallpaperSearchResult] {
-        if let lastPage = session.wallhavenLastPage, session.nextWallhavenPage > lastPage {
-            session.noMoreRemotePages = true
-            return []
+    private func fetchPage(for session: SearchSessionState) async throws -> (items: [WallpaperSearchResult], lastPage: Int) {
+        if session.source == .unsplash {
+            return try await unsplashClient.fetchPage(
+                keyword: session.keyword, page: session.nextPage, key: settingsStore.unsplashAccessKey()
+            )
         }
-
-        let pageToFetch = session.nextWallhavenPage
         let page = try await wallhavenClient.fetchPage(
             keyword: session.keyword,
-            page: pageToFetch,
+            page: session.nextPage,
             purity: session.wallhavenPurity,
-            apiKey: session.wallhavenAPIKey,
+            filters: session.filters,
+            apiKey: settingsStore.wallhavenAPIKey(),
             minWidth: Self.minimumPixelWidth,
             minHeight: Self.minimumPixelHeight
         )
 
-        session.wallhavenLastPage = page.lastPage
-        session.nextWallhavenPage = pageToFetch + 1
-        if page.wallpapers.isEmpty || session.nextWallhavenPage > page.lastPage {
-            session.noMoreRemotePages = true
-        }
-
-        return page.wallpapers.map { wp in
+        let items = page.wallpapers.map { wp in
             WallpaperSearchResult(
                 id: wp.normalizedImageURLKey,
                 source: .wallhaven,
                 imageURL: wp.imageURL,
                 thumbnailURL: wp.thumbnailURL,
-                previewURL: wp.previewURL,
                 pageURL: wp.pageURL,
                 width: wp.width,
                 height: wp.height,
                 title: "Wallhaven \(wp.id)"
             )
         }
+        return (items, page.lastPage)
     }
-
-    private func fetchNextBingPage(
-        session: inout SearchSessionState
-    ) async throws -> [WallpaperSearchResult] {
-        let filters: [BingSizeFilter] = [
-            .customMinimum(width: Self.minimumPixelWidth, height: Self.minimumPixelHeight),
-            .extralarge
-        ]
-
-        guard session.bingFilterIndex < filters.count else {
-            session.noMoreRemotePages = true
-            return []
-        }
-
-        let currentFilter = filters[session.bingFilterIndex]
-        let offset = session.nextBingOffset
-
-        if offset > BingImageCrawler.maxOffset {
-            session.bingFilterIndex += 1
-            session.nextBingOffset = 1
-            session.bingConsecutiveEmptyPages = 0
-            if session.bingFilterIndex >= filters.count {
-                session.noMoreRemotePages = true
-            }
-            return []
-        }
-
-        let candidates = try await bingCrawler.fetchPage(
-            keyword: session.keyword,
-            offset: offset,
-            count: BingImageCrawler.pageSize,
-            sizeFilter: currentFilter,
-            safeSearch: session.bingSafeSearch
-        )
-
-        session.nextBingOffset = offset + BingImageCrawler.pageSize
-
-        let passing: [WallpaperSearchResult] = candidates.compactMap { candidate in
-            guard let width = candidate.width,
-                  let height = candidate.height,
-                  width > height,
-                  width >= Self.minimumPixelWidth,
-                  height >= Self.minimumPixelHeight,
-                  let thumbURL = candidate.thumbnailURL else {
-                return nil
-            }
-            return WallpaperSearchResult(
-                id: candidate.normalizedURLKey,
-                source: .bing,
-                imageURL: candidate.imageURL,
-                thumbnailURL: thumbURL,
-                previewURL: candidate.imageURL,
-                pageURL: candidate.pageURL,
-                width: width,
-                height: height,
-                title: candidate.title
-            )
-        }
-
-        if candidates.isEmpty || passing.isEmpty {
-            session.bingConsecutiveEmptyPages += 1
-            if candidates.isEmpty || session.bingConsecutiveEmptyPages >= 3 {
-                session.bingFilterIndex += 1
-                session.nextBingOffset = 1
-                session.bingConsecutiveEmptyPages = 0
-                if session.bingFilterIndex >= filters.count {
-                    session.noMoreRemotePages = true
-                }
-            }
-        } else {
-            session.bingConsecutiveEmptyPages = 0
-        }
-
-        return passing
-    }
-
-    // MARK: - Private Download Implementation
 
     private func runSelectedDownloads(
         _ items: [WallpaperSearchResult],
@@ -784,6 +728,7 @@ final class WallpaperDownloader: ObservableObject {
                 }
 
                 if historyStore.hasDownloadedURL(item.id) || historyStore.hasDownloadedHash(validated.contentSHA256) {
+                    historyStore.recordDownload(normalizedURL: item.id, sha256Hex: validated.contentSHA256)
                     skippedDuplicateCount += 1
                     selectedResultIDs.remove(item.id)
                     savedResultIDs.insert(item.id)
@@ -791,6 +736,10 @@ final class WallpaperDownloader: ObservableObject {
                 }
 
                 do {
+                    if item.source == .unsplash {
+                        try await unsplashClient.trackDownload(item, key: settingsStore.unsplashAccessKey())
+                        try Task.checkCancellation()
+                    }
                     _ = try saveWallpaperFile(validated, keyword: keyword, in: targetFolder)
                     historyStore.recordDownload(normalizedURL: item.id, sha256Hex: validated.contentSHA256)
                     selectedResultIDs.remove(item.id)
@@ -798,9 +747,14 @@ final class WallpaperDownloader: ObservableObject {
                     savedCount += 1
                     progressMessage = "Downloading \(savedCount) of \(total)…"
                     library.reloadWallpapers()
+                } catch is CancellationError {
+                    break
+                } catch let error as UnsplashError {
+                    errorMessage = "Saved \(savedCount) of \(total). \(error.localizedDescription)"
+                    return
                 } catch {
-                    failedCount += 1
-                    NSLog("MacWallpaperChanger: Failed to save wallpaper: %@", error.localizedDescription)
+                    errorMessage = "Could not save wallpaper: \(error.localizedDescription)"
+                    return
                 }
             }
         }
@@ -857,7 +811,12 @@ final class WallpaperDownloader: ObservableObject {
             suffix += 1
         }
 
-        try image.fileData.write(to: destinationURL, options: .atomic)
+        // Stage the file beside its destination so the watcher only sees finished files.
+        let staging = folderURL.appendingPathComponent(".\(UUID().uuidString).part")
+        try image.fileData.write(to: staging, options: .withoutOverwriting)
+        defer { try? fm.removeItem(at: staging) }
+        try image.result.credit?.attach(to: staging)
+        try fm.moveItem(at: staging, to: destinationURL)
         return destinationURL
     }
 

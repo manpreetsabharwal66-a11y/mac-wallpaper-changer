@@ -22,7 +22,7 @@ final class ThumbnailCache {
     }
 
     func cacheKey(for item: WallpaperItem, maxPixelSize: Int) -> NSString {
-        let timestamp = Int64(item.modificationDate.timeIntervalSince1970)
+        let timestamp = item.modificationDate.timeIntervalSince1970
         return "\(item.path)|\(timestamp)|\(maxPixelSize)" as NSString
     }
 
@@ -45,10 +45,9 @@ final class ThumbnailCache {
         }
 
         let operation = BlockOperation()
-        weak var weakOp = operation
 
-        operation.addExecutionBlock { [weak self] in
-            guard let self, let op = weakOp, !op.isCancelled else { return }
+        operation.addExecutionBlock { [weak self, weak operation] in
+            guard let self, let op = operation, !op.isCancelled else { return }
 
             let image = Self.decodeThumbnail(at: item.url, maxPixelSize: maxPixelSize)
 
@@ -60,7 +59,7 @@ final class ThumbnailCache {
             }
 
             DispatchQueue.main.async {
-                guard weakOp?.isCancelled != true else { return }
+                guard !op.isCancelled else { return }
                 completion(image)
             }
         }
@@ -107,11 +106,12 @@ final class ThumbnailCache {
     }
 }
 
+// Mutate the watch and debounce state on one queue, including during folder switches.
+@MainActor
 final class FolderWatcher {
-    private let watchQueue = DispatchQueue(label: "com.local.mac-wallpaper-changer.folder-watcher", qos: .utility)
     private var source: DispatchSourceFileSystemObject?
     private var debounceWorkItem: DispatchWorkItem?
-    private var watchedPath: String?
+    private var replaced = false
 
     func startWatching(url: URL, onChange: @escaping (_ directoryReplaced: Bool) -> Void) {
         stop()
@@ -122,27 +122,23 @@ final class FolderWatcher {
             return
         }
 
-        watchedPath = path
         let eventMask: DispatchSource.FileSystemEvent = [.write, .delete, .rename, .extend, .attrib]
         let dispatchSource = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: eventMask,
-            queue: watchQueue
+            queue: .main
         )
 
         dispatchSource.setEventHandler { [weak self] in
-            guard let self else { return }
-            let flags = dispatchSource.data
-            let directoryReplaced = flags.contains(.delete) || flags.contains(.rename)
-
+            guard let self, let flags = self.source?.data else { return }
+            self.replaced = self.replaced || !flags.intersection([.rename, .delete]).isEmpty
             self.debounceWorkItem?.cancel()
-            let workItem = DispatchWorkItem {
-                DispatchQueue.main.async {
-                    onChange(directoryReplaced)
-                }
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                onChange(self.replaced)
             }
             self.debounceWorkItem = workItem
-            self.watchQueue.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: workItem)
         }
 
         dispatchSource.setCancelHandler {
@@ -158,11 +154,12 @@ final class FolderWatcher {
         debounceWorkItem = nil
         source?.cancel()
         source = nil
-        watchedPath = nil
+        replaced = false
     }
 
     deinit {
-        stop()
+        debounceWorkItem?.cancel()
+        source?.cancel()
     }
 }
 
@@ -212,8 +209,9 @@ final class WallpaperLibrary: ObservableObject {
 
     func reloadAndWatch() {
         ensureDefaultFolderExistsIfNeeded()
-        reloadWallpapers()
+        followUpRescanWorkItem?.cancel()
         startWatchingCurrentFolder()
+        reloadWallpapers()
     }
 
     func ensureDefaultFolderExistsIfNeeded() {
@@ -231,7 +229,31 @@ final class WallpaperLibrary: ObservableObject {
         }
     }
 
+    @discardableResult
+    func moveToTrash(_ item: WallpaperItem) throws -> URL? {
+        let fm = FileManager.default
+        // A Finder change can arrive while the confirmation dialog is open.
+        guard item.url.deletingLastPathComponent().standardizedFileURL.path == currentFolderURL.standardizedFileURL.path,
+              wallpapers.contains(item), let number = item.fileNumber,
+              let attributes = try? fm.attributesOfItem(atPath: item.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.systemFileNumber] as? NSNumber)?.uint64Value == number,
+              attributes[.modificationDate] as? Date == item.modificationDate else {
+            reloadWallpapers()
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        var destination: NSURL?
+        try fm.trashItem(at: item.url, resultingItemURL: &destination)
+        scanGeneration += 1
+        wallpapers.removeAll { $0.path == item.path }
+        settingsStore.forgetWallpaper(at: item.path)
+        reloadWallpapers()
+        return destination as URL?
+    }
+
     func reloadWallpapers() {
+        scanGeneration += 1
+        let expectedGeneration = scanGeneration
         ensureDefaultFolderExistsIfNeeded()
 
         let folderURL = settingsStore.folderURL
@@ -249,10 +271,7 @@ final class WallpaperLibrary: ObservableObject {
         folderMissing = false
         folderErrorMessage = nil
 
-        scanGeneration += 1
-        let expectedGeneration = scanGeneration
-
-        scanQueue.async {
+        scanQueue.async { [weak self] in
             let result = Self.scanFolder(at: folderURL)
             Task { @MainActor [weak self] in
                 guard let self, self.scanGeneration == expectedGeneration else { return }
@@ -306,35 +325,27 @@ final class WallpaperLibrary: ObservableObject {
 
     private func startWatchingCurrentFolder() {
         let folderURL = settingsStore.folderURL
+        // Watch the nearest surviving ancestor until a missing folder is restored.
+        var watchURL = folderURL
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: folderURL.path, isDirectory: &isDir), isDir.boolValue else {
-            folderWatcher.stop()
-            return
+        while !FileManager.default.fileExists(atPath: watchURL.path, isDirectory: &isDir) || !isDir.boolValue {
+            let parent = watchURL.deletingLastPathComponent()
+            guard parent.path != watchURL.path else { folderWatcher.stop(); return }
+            watchURL = parent
         }
-
-        folderWatcher.startWatching(url: folderURL) { [weak self] directoryReplaced in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.reloadWallpapers()
-
-                // Schedule one gentle follow-up scan in case large files were still finishing a copy.
-                self.followUpRescanWorkItem?.cancel()
-                let followUp = DispatchWorkItem { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.reloadWallpapers()
-                        if directoryReplaced {
-                            self.startWatchingCurrentFolder()
-                        }
-                    }
-                }
-                self.followUpRescanWorkItem = followUp
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: followUp)
-
-                if directoryReplaced {
-                    self.startWatchingCurrentFolder()
-                }
+        let waitingForFolder = watchURL.path != folderURL.path
+        folderWatcher.startWatching(url: watchURL) { [weak self] replaced in
+            guard let self, self.currentFolderURL.path == folderURL.path else { return }
+            if replaced || waitingForFolder {
+                self.reloadAndWatch()
+                return
             }
+            self.reloadWallpapers()
+            // A copy can still be in progress when its directory entry appears.
+            self.followUpRescanWorkItem?.cancel()
+            let followUp = DispatchWorkItem { [weak self] in self?.reloadWallpapers() }
+            self.followUpRescanWorkItem = followUp
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: followUp)
         }
     }
 
@@ -361,13 +372,16 @@ final class WallpaperLibrary: ObservableObject {
                 guard supportedExtensions.contains(ext) else { continue }
 
                 let values = try? fileURL.resourceValues(forKeys: resourceKeys)
-                if values?.isDirectory == true { continue }
+                guard values?.isRegularFile == true,
+                      let attributes = try? fm.attributesOfItem(atPath: fileURL.path) else { continue }
 
                 let normalizedURL = fileURL.standardizedFileURL
                 let item = WallpaperItem(
                     path: normalizedURL.path,
                     fileName: normalizedURL.lastPathComponent,
-                    modificationDate: values?.contentModificationDate ?? Date.distantPast
+                    modificationDate: attributes[.modificationDate] as? Date ?? Date.distantPast,
+                    fileNumber: (attributes[.systemFileNumber] as? NSNumber)?.uint64Value,
+                    credit: PhotoCredit.read(from: fileURL)
                 )
                 items.append(item)
             }

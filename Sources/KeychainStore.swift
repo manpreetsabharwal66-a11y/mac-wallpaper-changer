@@ -20,6 +20,7 @@ enum KeychainError: LocalizedError {
 
 struct KeychainStore: Sendable {
     static let defaultService = "com.local.mac-wallpaper-changer"
+    static let unsplashAccount = "unsplash-access-key"
     static let wallhavenAPIKeyAccount = "wallhaven-api-key"
 
     let service: String

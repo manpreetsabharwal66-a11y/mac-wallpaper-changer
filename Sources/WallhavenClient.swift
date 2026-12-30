@@ -5,6 +5,23 @@
 
 import Foundation
 
+enum WallhavenCategory: String, Codable, CaseIterable, Sendable {
+    case general, anime, people
+}
+
+enum WallhavenSort: String, Codable, CaseIterable, Sendable {
+    case relevance, favorites
+}
+
+struct WallhavenFilters: Codable, Equatable, Sendable {
+    var categories = Set(WallhavenCategory.allCases)
+    var sorting: WallhavenSort = .relevance
+
+    var bitmask: String {
+        WallhavenCategory.allCases.map { categories.contains($0) ? "1" : "0" }.joined()
+    }
+}
+
 enum WallhavenPurity: String, CaseIterable, Codable, Identifiable, Sendable {
     case safe
     case sketchy
@@ -50,13 +67,19 @@ struct WallhavenWallpaper: Sendable, Hashable {
     let pageURL: URL
     let imageURL: URL
     let thumbnailURL: URL
-    let previewURL: URL
     let width: Int
     let height: Int
     let purity: String
 
     var normalizedImageURLKey: String {
-        BingImageCandidate.normalizeURLKey(imageURL)
+        // Preserve the URL keys already stored in download history.
+        guard var parts = URLComponents(url: imageURL, resolvingAgainstBaseURL: false) else {
+            return imageURL.absoluteString
+        }
+        parts.scheme = parts.scheme?.lowercased()
+        parts.host = parts.host?.lowercased()
+        parts.fragment = nil
+        return parts.string ?? imageURL.absoluteString
     }
 }
 
@@ -148,8 +171,8 @@ struct WallhavenClient: Sendable {
 
     private let session: URLSession
 
-    init(timeoutInterval: TimeInterval = 15) {
-        let config = URLSessionConfiguration.ephemeral
+    init(timeoutInterval: TimeInterval = 15, configuration: URLSessionConfiguration = .ephemeral) {
+        let config = configuration
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpCookieAcceptPolicy = .never
@@ -163,6 +186,7 @@ struct WallhavenClient: Sendable {
         keyword: String,
         page: Int,
         purity: WallhavenPurity = .safe,
+        filters: WallhavenFilters = WallhavenFilters(),
         minWidth: Int = 3840,
         minHeight: Int = 2160
     ) -> URL? {
@@ -175,9 +199,9 @@ struct WallhavenClient: Sendable {
 
         components.queryItems = [
             URLQueryItem(name: "q", value: trimmed),
-            URLQueryItem(name: "categories", value: "111"),
+            URLQueryItem(name: "categories", value: filters.bitmask),
             URLQueryItem(name: "purity", value: purity.apiBitmask),
-            URLQueryItem(name: "sorting", value: "relevance"),
+            URLQueryItem(name: "sorting", value: filters.sorting.rawValue),
             URLQueryItem(name: "order", value: "desc"),
             URLQueryItem(name: "atleast", value: "\(minWidth)x\(minHeight)"),
             URLQueryItem(name: "ratios", value: "landscape"),
@@ -190,6 +214,7 @@ struct WallhavenClient: Sendable {
         keyword: String,
         page: Int,
         purity: WallhavenPurity = .safe,
+        filters: WallhavenFilters = WallhavenFilters(),
         apiKey: String? = nil,
         minWidth: Int = 3840,
         minHeight: Int = 2160
@@ -205,6 +230,7 @@ struct WallhavenClient: Sendable {
             keyword: keyword,
             page: page,
             purity: purity,
+            filters: filters,
             minWidth: minWidth,
             minHeight: minHeight
         ) else {
@@ -275,9 +301,7 @@ struct WallhavenClient: Sendable {
             }
 
             let thumbString = item.thumbs.small ?? item.thumbs.large ?? item.thumbs.original ?? item.path
-            let previewString = item.thumbs.original ?? item.thumbs.large ?? item.path
-            guard let thumbnailURL = URL(string: thumbString),
-                  let previewURL = URL(string: previewString) else {
+            guard let thumbnailURL = URL(string: thumbString) else {
                 continue
             }
 
@@ -287,7 +311,6 @@ struct WallhavenClient: Sendable {
                     pageURL: pageURL,
                     imageURL: imageURL,
                     thumbnailURL: thumbnailURL,
-                    previewURL: previewURL,
                     width: item.dimensionX,
                     height: item.dimensionY,
                     purity: item.purity

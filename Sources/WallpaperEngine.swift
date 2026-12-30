@@ -132,7 +132,7 @@ final class WallpaperEngine: ObservableObject {
         stopSchedulerTimer()
     }
 
-    func setWallpaperFromDoubleClick(_ item: WallpaperItem, preferredScreen: NSScreen?) {
+    func setWallpaperNow(_ item: WallpaperItem, preferredScreen: NSScreen?) {
         guard FileManager.default.fileExists(atPath: item.path) else {
             lastErrorMessage = "Could not find \(item.fileName) on disk."
             return
