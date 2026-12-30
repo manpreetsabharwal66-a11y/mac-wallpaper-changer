@@ -139,6 +139,151 @@ private struct SidebarSwitchRow: View {
     }
 }
 
+private struct RemoteThumbnailImage: View {
+    let url: URL
+    let cache: RemoteThumbnailCache
+
+    @ViewState private var image: NSImage?
+    @ViewState private var didFail = false
+
+    var body: some View {
+        Color(nsColor: .controlBackgroundColor)
+            .overlay {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else if didFail {
+                    Image(systemName: "photo")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.tertiary)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .clipped()
+            .task(id: url) {
+                didFail = false
+                if let cached = cache.cachedImage(for: url) {
+                    image = cached
+                    return
+                }
+                image = nil
+                if let loaded = await cache.loadImage(from: url) {
+                    image = loaded
+                } else if !Task.isCancelled {
+                    didFail = true
+                }
+            }
+    }
+}
+
+private struct SearchResultTile: View {
+    let result: WallpaperSearchResult
+    let thumbnailCache: RemoteThumbnailCache
+    let isSelected: Bool
+    let isSaved: Bool
+    let isDisabled: Bool
+    let onToggleSelection: () -> Void
+    let onOpenPage: () -> Void
+
+    @ViewState private var isHovering = false
+
+    private var borderColor: Color {
+        if isSaved {
+            return Color.green.opacity(0.65)
+        }
+        if isSelected {
+            return Color.accentColor
+        }
+        return isHovering ? Color.primary.opacity(0.28) : Color.primary.opacity(0.12)
+    }
+
+    private var borderWidth: CGFloat {
+        (isSelected || isSaved) ? 2.5 : 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                RemoteThumbnailImage(url: result.thumbnailURL, cache: thumbnailCache)
+                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(borderColor, lineWidth: borderWidth)
+                            .allowsHitTesting(false)
+                    )
+
+                VStack {
+                    HStack(alignment: .top, spacing: 6) {
+                        if isSaved {
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("Saved")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(.primary)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if !isSaved {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(isHovering ? 0.85 : 0.55))
+                                .padding(3)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                    }
+                    .padding(7)
+
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .onTapGesture {
+                if !isDisabled && !isSaved {
+                    onToggleSelection()
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text(result.dimensionsText)
+                    .font(.caption)
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    onOpenPage()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text("Open page")
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.system(size: 10))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .help(result.pageURL.absoluteString)
+            }
+            .padding(.horizontal, 2)
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+    }
+}
+
 struct WallpaperGridTile: View {
     let item: WallpaperItem
     let thumbnailCache: ThumbnailCache
@@ -251,6 +396,7 @@ struct WallpaperGridView: View {
     @ObservedObject var settingsStore: SettingsStore
     @ObservedObject var library: WallpaperLibrary
     @ObservedObject var engine: WallpaperEngine
+    @ObservedObject var downloader: WallpaperDownloader
 
     @ViewState private var previewItem: WallpaperItem?
     @ViewState private var filter: WallpaperGridFilter = .all
@@ -462,6 +608,112 @@ struct WallpaperGridView: View {
 
                 Divider()
 
+                // Download wallpapers section
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("DOWNLOAD")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Picker("Source", selection: Binding(
+                        get: { settingsStore.settings.wallpaperSource },
+                        set: { settingsStore.setWallpaperSource($0) }
+                    )) {
+                        ForEach(WallpaperSource.allCases) { source in
+                            Text(source.displayName).tag(source)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .disabled(downloader.isBusy)
+
+                    if settingsStore.settings.wallpaperSource == .wallhaven {
+                        Picker("Search level", selection: Binding(
+                            get: { settingsStore.settings.wallhavenPurity },
+                            set: { settingsStore.setWallhavenPurity($0) }
+                        )) {
+                            ForEach(WallhavenPurity.allCases) { purity in
+                                Text(purity.displayName).tag(purity)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .disabled(downloader.isBusy)
+                    } else {
+                        SidebarSwitchRow(
+                            title: "Safe search",
+                            isOn: Binding(
+                                get: { settingsStore.settings.safeSearchEnabled },
+                                set: { settingsStore.setSafeSearchEnabled($0) }
+                            )
+                        )
+                        .disabled(downloader.isBusy)
+                    }
+
+                    TextField("e.g. dark mountains", text: $downloader.searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(downloader.isBusy)
+                        .onSubmit {
+                            if downloader.canStartSearch {
+                                downloader.startSearch()
+                            }
+                        }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            downloader.startSearch()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                Text("Search")
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(!downloader.canStartSearch)
+
+                        if downloader.isBusy {
+                            Button("Stop") {
+                                downloader.cancelCurrentOperation()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    Text("4K+ landscape (3840×2160+) saved to \(folderDisplayName).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if let progressMessage = downloader.progressMessage {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(progressMessage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if let errorMessage = downloader.errorMessage {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .padding(.top, 1)
+                            Text(errorMessage)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else if let statusMessage = downloader.statusMessage {
+                        Text(statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Divider()
+
                 // Folder section
                 VStack(alignment: .leading, spacing: 8) {
                     Text("FOLDER")
@@ -503,7 +755,197 @@ struct WallpaperGridView: View {
 
     // MARK: - Main Grid Area
 
+    @ViewBuilder
     private var mainContentView: some View {
+        if downloader.isShowingSearchResults {
+            searchResultsContentView
+        } else {
+            localWallpapersContentView
+        }
+    }
+
+    private var searchResultsContentView: some View {
+        VStack(spacing: 0) {
+            // Top bar
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Search Results")
+                        .font(.title3.weight(.semibold))
+                    Text("\(downloader.activeSearchSource.displayName) · \"\(downloader.activeSearchTitle)\" · \(downloader.searchResults.count) shown")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer()
+
+                if !downloader.selectableResults.isEmpty {
+                    if downloader.selectedCount > 0 {
+                        Button("Clear") {
+                            downloader.clearSelection()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(downloader.isBusy)
+                    } else {
+                        Button("Select All") {
+                            downloader.selectAllAvailable()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(downloader.isBusy)
+                    }
+                }
+
+                Button {
+                    downloader.downloadSelected()
+                } label: {
+                    if downloader.selectedCount > 0 {
+                        Text("Download selected (\(downloader.selectedCount))")
+                    } else {
+                        Text("Download selected")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!downloader.canDownloadSelected)
+
+                Button("Back to Wallpapers") {
+                    filter = .all
+                    downloader.closeSearchResults()
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            Divider()
+
+            // Status / progress / error banner
+            if let progressMessage = downloader.progressMessage {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(progressMessage)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.04))
+
+                Divider()
+            } else if let errorMessage = downloader.errorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text(errorMessage)
+                        .font(.callout)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Color.red.opacity(0.10))
+
+                Divider()
+            } else if let statusMessage = downloader.statusMessage {
+                HStack(spacing: 8) {
+                    Text(statusMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !downloader.savedResultIDs.isEmpty {
+                        Button("View Wallpapers") {
+                            filter = .all
+                            downloader.closeSearchResults()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 9)
+                .background(Color.primary.opacity(0.03))
+
+                Divider()
+            }
+
+            // Results body
+            if downloader.searchResults.isEmpty && downloader.isSearching {
+                VStack(spacing: 12) {
+                    ProgressView()
+                    Text("Searching \(downloader.activeSearchSource.displayName)…")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if downloader.searchResults.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 38))
+                        .foregroundStyle(.secondary)
+                    Text("No results to show")
+                        .font(.title3.weight(.semibold))
+                    Text(downloader.errorMessage ?? "Try different keywords or switch wallpaper sources.")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 380)
+                    Button("Back to Wallpapers") {
+                        downloader.closeSearchResults()
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.top, 4)
+                }
+                .padding(32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 18) {
+                        LazyVGrid(columns: gridColumns, spacing: 16) {
+                            ForEach(downloader.searchResults) { result in
+                                SearchResultTile(
+                                    result: result,
+                                    thumbnailCache: downloader.thumbnailCache,
+                                    isSelected: downloader.isSelected(result),
+                                    isSaved: downloader.isSaved(result),
+                                    isDisabled: downloader.isDownloading,
+                                    onToggleSelection: {
+                                        downloader.toggleSelection(for: result)
+                                    },
+                                    onOpenPage: {
+                                        NSWorkspace.shared.open(result.pageURL)
+                                    }
+                                )
+                            }
+                        }
+
+                        if downloader.canLoadMore {
+                            Button {
+                                downloader.loadMoreResults()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if downloader.isSearching {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                    }
+                                    Text("Show 10 more")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                            .disabled(downloader.isBusy)
+                            .padding(.bottom, 8)
+                        }
+                    }
+                    .padding(20)
+                }
+            }
+        }
+    }
+
+    private var localWallpapersContentView: some View {
         VStack(spacing: 0) {
             // Top bar
             HStack(spacing: 12) {

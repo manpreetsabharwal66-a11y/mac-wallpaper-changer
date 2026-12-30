@@ -25,6 +25,22 @@ enum ChangeInterval: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum WallpaperSource: String, CaseIterable, Codable, Identifiable, Sendable {
+    case wallhaven
+    case bing
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .wallhaven:
+            return "Wallhaven"
+        case .bing:
+            return "Bing"
+        }
+    }
+}
+
 struct WallpaperItem: Identifiable, Hashable, Codable {
     let path: String
     let fileName: String
@@ -45,6 +61,9 @@ struct AppSettings: Codable, Equatable {
     var differentPerScreen: Bool
     var favoritesOnly: Bool
     var launchAtLogin: Bool
+    var wallpaperSource: WallpaperSource
+    var wallhavenPurity: WallhavenPurity
+    var safeSearchEnabled: Bool
     var favoritePaths: [String]
     var pinnedWallpaperPath: String?
     var activeWallpaperPathsByScreen: [String: String]
@@ -59,6 +78,9 @@ struct AppSettings: Codable, Equatable {
         case differentPerScreen
         case favoritesOnly
         case launchAtLogin
+        case wallpaperSource
+        case wallhavenPurity
+        case safeSearchEnabled
         case favoritePaths
         case pinnedWallpaperPath
         case activeWallpaperPathsByScreen
@@ -74,6 +96,9 @@ struct AppSettings: Codable, Equatable {
         differentPerScreen: Bool,
         favoritesOnly: Bool,
         launchAtLogin: Bool,
+        wallpaperSource: WallpaperSource = .wallhaven,
+        wallhavenPurity: WallhavenPurity = .safe,
+        safeSearchEnabled: Bool = true,
         favoritePaths: [String],
         pinnedWallpaperPath: String?,
         activeWallpaperPathsByScreen: [String: String],
@@ -87,6 +112,9 @@ struct AppSettings: Codable, Equatable {
         self.differentPerScreen = differentPerScreen
         self.favoritesOnly = favoritesOnly
         self.launchAtLogin = launchAtLogin
+        self.wallpaperSource = wallpaperSource
+        self.wallhavenPurity = wallhavenPurity
+        self.safeSearchEnabled = safeSearchEnabled
         self.favoritePaths = favoritePaths
         self.pinnedWallpaperPath = pinnedWallpaperPath
         self.activeWallpaperPathsByScreen = activeWallpaperPathsByScreen
@@ -105,6 +133,9 @@ struct AppSettings: Codable, Equatable {
         self.differentPerScreen = try container.decodeIfPresent(Bool.self, forKey: .differentPerScreen) ?? defaults.differentPerScreen
         self.favoritesOnly = try container.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? defaults.favoritesOnly
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? defaults.launchAtLogin
+        self.wallpaperSource = (try? container.decodeIfPresent(WallpaperSource.self, forKey: .wallpaperSource)) ?? defaults.wallpaperSource
+        self.wallhavenPurity = (try? container.decodeIfPresent(WallhavenPurity.self, forKey: .wallhavenPurity)) ?? defaults.wallhavenPurity
+        self.safeSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .safeSearchEnabled) ?? defaults.safeSearchEnabled
         self.favoritePaths = try container.decodeIfPresent([String].self, forKey: .favoritePaths) ?? defaults.favoritePaths
         self.pinnedWallpaperPath = try container.decodeIfPresent(String.self, forKey: .pinnedWallpaperPath)
         self.activeWallpaperPathsByScreen = try container.decodeIfPresent([String: String].self, forKey: .activeWallpaperPathsByScreen) ?? defaults.activeWallpaperPathsByScreen
@@ -127,6 +158,9 @@ struct AppSettings: Codable, Equatable {
             differentPerScreen: false,
             favoritesOnly: false,
             launchAtLogin: false,
+            wallpaperSource: .wallhaven,
+            wallhavenPurity: .safe,
+            safeSearchEnabled: true,
             favoritePaths: [],
             pinnedWallpaperPath: nil,
             activeWallpaperPathsByScreen: [:],

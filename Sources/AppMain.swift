@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var settingsStore: SettingsStore?
     private var wallpaperLibrary: WallpaperLibrary?
     private var wallpaperEngine: WallpaperEngine?
+    private var wallpaperDownloader: WallpaperDownloader?
     private var menuBarController: MenuBarController?
     private var mainWindow: NSWindow?
     private var distributedObserver: NSObjectProtocol?
@@ -35,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let store = SettingsStore()
         let library = WallpaperLibrary(settingsStore: store)
         let engine = WallpaperEngine(settingsStore: store, library: library)
+        let downloader = WallpaperDownloader(settingsStore: store, library: library)
         let menuBar = MenuBarController(
             settingsStore: store,
             library: library,
@@ -50,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.settingsStore = store
         self.wallpaperLibrary = library
         self.wallpaperEngine = engine
+        self.wallpaperDownloader = downloader
         self.menuBarController = menuBar
 
         observeSingleInstanceRequests()
@@ -66,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.distributedObserver = nil
         }
         menuBarController?.teardown()
+        wallpaperDownloader?.shutdown()
         wallpaperEngine?.shutdown()
     }
 
@@ -88,7 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func openMainWindow() {
-        guard let settingsStore, let wallpaperLibrary, let wallpaperEngine else { return }
+        guard let settingsStore, let wallpaperLibrary, let wallpaperEngine, let wallpaperDownloader else { return }
 
         let switchedFromAccessory = NSApp.activationPolicy() != .regular
         if switchedFromAccessory {
@@ -102,7 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let rootView = WallpaperGridView(
                 settingsStore: settingsStore,
                 library: wallpaperLibrary,
-                engine: wallpaperEngine
+                engine: wallpaperEngine,
+                downloader: wallpaperDownloader
             )
             let hostingController = NSHostingController(rootView: rootView)
             let created = NSWindow(contentViewController: hostingController)
@@ -177,6 +182,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         )
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
 
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")

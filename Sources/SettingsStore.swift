@@ -182,6 +182,24 @@ final class SettingsStore: ObservableObject {
         }
     }
 
+    func setWallpaperSource(_ source: WallpaperSource) {
+        guard settings.wallpaperSource != source else { return }
+        settings.wallpaperSource = source
+        saveToDisk()
+    }
+
+    func setWallhavenPurity(_ purity: WallhavenPurity) {
+        guard settings.wallhavenPurity != purity else { return }
+        settings.wallhavenPurity = purity
+        saveToDisk()
+    }
+
+    func setSafeSearchEnabled(_ enabled: Bool) {
+        guard settings.safeSearchEnabled != enabled else { return }
+        settings.safeSearchEnabled = enabled
+        saveToDisk()
+    }
+
     func toggleFavorite(_ path: String) {
         if let index = settings.favoritePaths.firstIndex(of: path) {
             settings.favoritePaths.remove(at: index)
