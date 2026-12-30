@@ -78,10 +78,17 @@ enum LaunchAtLoginManager {
 final class SettingsStore: ObservableObject {
     @Published private(set) var settings: AppSettings
     @Published var launchAtLoginError: String?
+    @Published private(set) var hasWallhavenAPIKey: Bool
+    @Published var wallhavenAPIKeyError: String?
 
     private let settingsFileURL: URL
+    private let wallhavenKeychain: KeychainStore
 
-    init(settingsFileURL: URL? = nil) {
+    init(
+        settingsFileURL: URL? = nil,
+        wallhavenKeychain: KeychainStore = KeychainStore()
+    ) {
+        self.wallhavenKeychain = wallhavenKeychain
         if let customURL = settingsFileURL {
             self.settingsFileURL = customURL
         } else {
@@ -93,6 +100,12 @@ final class SettingsStore: ObservableObject {
         }
 
         var loaded = Self.loadFromDisk(url: self.settingsFileURL) ?? AppSettings.makeDefault()
+
+        let hasKey = wallhavenKeychain.hasStoredValue()
+        self.hasWallhavenAPIKey = hasKey
+        if loaded.wallhavenPurity.requiresAPIKey && !hasKey {
+            loaded.wallhavenPurity = .safe
+        }
 
         // Keep launchAtLogin in sync with the LaunchAgent file on disk, and upgrade old startup files.
         let agentExists = LaunchAtLoginManager.isEnabled
@@ -189,9 +202,51 @@ final class SettingsStore: ObservableObject {
     }
 
     func setWallhavenPurity(_ purity: WallhavenPurity) {
+        if purity.requiresAPIKey && !hasWallhavenAPIKey {
+            wallhavenAPIKeyError = "Save a Wallhaven API key first to enable NSFW search."
+            return
+        }
         guard settings.wallhavenPurity != purity else { return }
         settings.wallhavenPurity = purity
+        wallhavenAPIKeyError = nil
         saveToDisk()
+    }
+
+    func wallhavenAPIKey() -> String? {
+        wallhavenKeychain.loadString()
+    }
+
+    @discardableResult
+    func saveWallhavenAPIKey(_ rawKey: String) -> Bool {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            wallhavenAPIKeyError = "Paste your Wallhaven API key before saving."
+            return false
+        }
+        do {
+            try wallhavenKeychain.saveString(trimmed)
+            hasWallhavenAPIKey = true
+            wallhavenAPIKeyError = nil
+            return true
+        } catch {
+            wallhavenAPIKeyError = error.localizedDescription
+            hasWallhavenAPIKey = wallhavenKeychain.hasStoredValue()
+            return false
+        }
+    }
+
+    func clearWallhavenAPIKey() {
+        do {
+            try wallhavenKeychain.delete()
+            hasWallhavenAPIKey = false
+            wallhavenAPIKeyError = nil
+            if settings.wallhavenPurity.requiresAPIKey {
+                settings.wallhavenPurity = .safe
+                saveToDisk()
+            }
+        } catch {
+            wallhavenAPIKeyError = error.localizedDescription
+        }
     }
 
     func setSafeSearchEnabled(_ enabled: Bool) {

@@ -29,16 +29,16 @@ struct WallpaperThumbnailImage: View {
                 }
             }
             .clipped()
-        .onAppear {
-            startLoading()
-        }
-        .onChange(of: item.id) { _ in
-            startLoading()
-        }
-        .onDisappear {
-            loadOperation?.cancel()
-            loadOperation = nil
-        }
+            .onAppear {
+                startLoading()
+            }
+            .onChange(of: item.id) { _ in
+                startLoading()
+            }
+            .onDisappear {
+                loadOperation?.cancel()
+                loadOperation = nil
+            }
     }
 
     private func startLoading() {
@@ -72,6 +72,7 @@ struct WallpaperPreviewView: View {
     @ObservedObject var engine: WallpaperEngine
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     @ViewState private var previewImage: NSImage?
     @ViewState private var isLoading: Bool = true
@@ -100,31 +101,31 @@ struct WallpaperPreviewView: View {
         return "Sets this picture as your permanent wallpaper, even after a restart."
     }
 
+    private var stageBackground: Color {
+        colorScheme == .dark ? Color(white: 0.08) : Color(white: 0.93)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Top header
+            // Top frosted studio header
             HStack(spacing: 10) {
-                Text(item.fileName)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.fileName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    if let pixelDimensionsText {
+                        Text(pixelDimensionsText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 if isKept {
-                    Text("Kept")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.16))
-                        .foregroundStyle(Color.accentColor)
-                        .clipShape(Capsule())
+                    StudioBadgePill(text: "Kept", systemImage: "pin.fill", tint: .accentColor)
                 } else if isCurrent {
-                    Text("Current")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.16))
-                        .foregroundStyle(.secondary)
-                        .clipShape(Capsule())
+                    StudioBadgePill(text: "Current")
                 }
 
                 Spacer()
@@ -132,28 +133,34 @@ struct WallpaperPreviewView: View {
                 Button("Done") {
                     dismiss()
                 }
+                .buttonStyle(.bordered)
                 .keyboardShortcut(.cancelAction)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 22)
             .padding(.vertical, 14)
+            .background(.bar)
 
             Divider()
+                .opacity(0.65)
 
-            // Large preview stage
+            // Studio photo stage
             ZStack {
-                Color(nsColor: .underPageBackgroundColor)
+                stageBackground
 
                 if let previewImage {
                     Image(nsImage: previewImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
+                                    lineWidth: 1
+                                )
                         )
-                        .shadow(color: Color.black.opacity(0.22), radius: 14, x: 0, y: 6)
-                        .padding(20)
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.55 : 0.20), radius: 22, x: 0, y: 10)
+                        .padding(26)
                 } else if isLoading {
                     VStack(spacing: 10) {
                         ProgressView()
@@ -175,19 +182,14 @@ struct WallpaperPreviewView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Divider()
+                .opacity(0.65)
 
-            // Bottom action bar with Favorite star and "Keep this one"
+            // Bottom frosted action bar
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let pixelDimensionsText {
-                        Text(pixelDimensionsText)
-                            .font(.callout.weight(.medium))
-                    }
-                    Text(statusHint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
+                Text(statusHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
 
                 Spacer(minLength: 16)
 
@@ -216,10 +218,11 @@ struct WallpaperPreviewView: View {
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 22)
             .padding(.vertical, 14)
+            .background(.bar)
         }
-        .frame(minWidth: 660, idealWidth: 820, maxWidth: 1080, minHeight: 500, idealHeight: 600, maxHeight: 800)
+        .frame(minWidth: 720, idealWidth: 880, maxWidth: 1180, minHeight: 540, idealHeight: 650, maxHeight: 860)
         .onAppear {
             loadPreview()
             loadPixelDimensions()
@@ -288,5 +291,218 @@ struct WallpaperPreviewView: View {
             return nil
         }
         return (width, height)
+    }
+}
+
+struct SearchResultPreviewView: View {
+    let result: WallpaperSearchResult
+    @ObservedObject var downloader: WallpaperDownloader
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    @ViewState private var previewImage: NSImage?
+    @ViewState private var isLoadingFull: Bool = true
+    @ViewState private var didFailLoad: Bool = false
+
+    private var isSelected: Bool {
+        downloader.isSelected(result)
+    }
+
+    private var isSaved: Bool {
+        downloader.isSaved(result)
+    }
+
+    private var stageBackground: Color {
+        colorScheme == .dark ? Color(white: 0.08) : Color(white: 0.93)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top frosted header
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(result.title?.isEmpty == false ? result.title! : "\(result.source.displayName) Wallpaper")
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    HStack(spacing: 6) {
+                        Text(result.dimensionsText)
+                        Text("·")
+                        Text(result.source.displayName)
+                        Text("·")
+                        Text(result.pageHostDisplay)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                if isSaved {
+                    StudioBadgePill(text: "Saved", systemImage: "checkmark.circle.fill", tint: .green)
+                } else if isSelected {
+                    StudioBadgePill(text: "Selected", systemImage: "checkmark.circle.fill", tint: .accentColor)
+                }
+
+                Spacer()
+
+                Button("Done") {
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background(.bar)
+
+            Divider()
+                .opacity(0.65)
+
+            // Studio photo stage
+            ZStack {
+                stageBackground
+
+                if let previewImage {
+                    Image(nsImage: previewImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.10),
+                                    lineWidth: 1
+                                )
+                        )
+                        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.55 : 0.20), radius: 22, x: 0, y: 10)
+                        .padding(26)
+
+                    if isLoadingFull {
+                        VStack {
+                            Spacer()
+                            HStack(spacing: 6) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Loading full preview…")
+                                    .font(.caption)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .padding(.bottom, 14)
+                        }
+                    }
+                } else if isLoadingFull {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading preview…")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 32))
+                            .foregroundStyle(.secondary)
+                        Text("Could not load a larger preview for this result.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Button("Open page in Browser") {
+                            downloader.openPage(for: result)
+                        }
+                        .buttonStyle(.bordered)
+                        .padding(.top, 4)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+                .opacity(0.65)
+
+            // Bottom action bar
+            HStack(spacing: 12) {
+                Button {
+                    downloader.openPage(for: result)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "safari")
+                        Text("Open page")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .help(result.pageURL.absoluteString)
+
+                Spacer(minLength: 16)
+
+                if !isSaved {
+                    Button {
+                        downloader.toggleSelection(for: result)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            Text(isSelected ? "Selected" : "Select")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .disabled(downloader.isDownloading)
+
+                    Button {
+                        downloader.downloadSingle(result)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if downloader.isDownloading {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.down.circle.fill")
+                            }
+                            Text("Download")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(downloader.isBusy)
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text("Saved to your wallpaper folder")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background(.bar)
+        }
+        .frame(minWidth: 720, idealWidth: 900, maxWidth: 1180, minHeight: 540, idealHeight: 660, maxHeight: 860)
+        .task(id: result.id) {
+            didFailLoad = false
+            isLoadingFull = true
+            if let cachedThumb = downloader.thumbnailCache.cachedImage(for: result.thumbnailURL) {
+                previewImage = cachedThumb
+            } else {
+                previewImage = nil
+            }
+
+            if let loaded = await downloader.loadLargePreviewImage(for: result) {
+                if !Task.isCancelled {
+                    previewImage = loaded
+                    didFailLoad = false
+                }
+            } else if !Task.isCancelled && previewImage == nil {
+                didFailLoad = true
+            }
+            if !Task.isCancelled {
+                isLoadingFull = false
+            }
+        }
     }
 }

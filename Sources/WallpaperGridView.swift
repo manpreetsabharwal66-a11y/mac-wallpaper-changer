@@ -56,7 +56,7 @@ private final class TileClickNSView: NSView {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
         if excludeTopRightCorner {
-            let starArea = NSRect(x: bounds.width - 38, y: 0, width: 38, height: 38)
+            let starArea = NSRect(x: bounds.width - 42, y: 0, width: 42, height: 42)
             if starArea.contains(local) {
                 return nil
             }
@@ -129,11 +129,13 @@ private struct SidebarSwitchRow: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             Text(title)
+                .font(.system(size: 12.5))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Toggle("", isOn: isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
+                .controlSize(.small)
                 .accessibilityLabel(title)
         }
     }
@@ -185,19 +187,25 @@ private struct SearchResultTile: View {
     let isSelected: Bool
     let isSaved: Bool
     let isDisabled: Bool
+    let onOpenPreview: () -> Void
     let onToggleSelection: () -> Void
     let onOpenPage: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var isHovering = false
 
     private var borderColor: Color {
         if isSaved {
-            return Color.green.opacity(0.65)
+            return Color.green.opacity(0.75)
         }
         if isSelected {
             return Color.accentColor
         }
-        return isHovering ? Color.primary.opacity(0.28) : Color.primary.opacity(0.12)
+        if isHovering {
+            return colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.24)
+        }
+        return colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.10)
     }
 
     private var borderWidth: CGFloat {
@@ -205,60 +213,80 @@ private struct SearchResultTile: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             ZStack {
-                RemoteThumbnailImage(url: result.thumbnailURL, cache: thumbnailCache)
-                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(borderColor, lineWidth: borderWidth)
-                            .allowsHitTesting(false)
-                    )
+                // Clicking the preview image opens the bigger preview sheet.
+                Button {
+                    onOpenPreview()
+                } label: {
+                    RemoteThumbnailImage(url: result.thumbnailURL, cache: thumbnailCache)
+                        .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Click to open larger preview")
 
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
+                    .allowsHitTesting(false)
+
+                // Overlay controls: top-left status, top-right independent selection button, bottom-left size pill
                 VStack {
                     HStack(alignment: .top, spacing: 6) {
                         if isSaved {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Saved")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(.primary)
+                            StudioBadgePill(text: "Saved", systemImage: "checkmark.circle.fill", tint: .green)
+                                .allowsHitTesting(false)
                         }
 
                         Spacer(minLength: 4)
 
                         if !isSaved {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(isHovering ? 0.85 : 0.55))
-                                .padding(3)
-                                .background(.ultraThinMaterial, in: Circle())
+                            Button {
+                                onToggleSelection()
+                            } label: {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(isHovering ? 0.90 : 0.65))
+                                    .frame(width: 28, height: 28)
+                                    .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(isDisabled)
+                            .help(isSelected ? "Unselect for download" : "Select for download")
                         }
                     }
-                    .padding(7)
+                    .padding(8)
 
                     Spacer()
-                }
-                .allowsHitTesting(false)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .onTapGesture {
-                if !isDisabled && !isSaved {
-                    onToggleSelection()
-                }
-            }
 
+                    HStack {
+                        StudioBadgePill(text: result.dimensionsText)
+                            .allowsHitTesting(false)
+                        Spacer()
+                    }
+                    .padding(8)
+                }
+            }
+            .shadow(
+                color: Color.black.opacity(isHovering ? (colorScheme == .dark ? 0.45 : 0.16) : (colorScheme == .dark ? 0.25 : 0.08)),
+                radius: isHovering ? 12 : 6,
+                x: 0,
+                y: isHovering ? 5 : 2
+            )
+            .scaleEffect(isHovering && !reduceMotion ? 1.012 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovering)
+
+            // Footer with source domain and independent "Open page" link button
             HStack(spacing: 6) {
-                Text(result.dimensionsText)
+                Text(result.pageHostDisplay)
                     .font(.caption)
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
 
                 Spacer(minLength: 4)
 
@@ -268,13 +296,16 @@ private struct SearchResultTile: View {
                     HStack(spacing: 3) {
                         Text("Open page")
                         Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 10))
+                            .font(.system(size: 10.5))
                     }
-                    .font(.caption)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(result.pageURL.absoluteString)
+                .help("Open \(result.pageURL.absoluteString) in browser")
             }
             .padding(.horizontal, 2)
         }
@@ -294,13 +325,18 @@ struct WallpaperGridTile: View {
     let onDoubleClick: (NSScreen?) -> Void
     let onToggleFavorite: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var isHovering = false
 
     private var borderColor: Color {
         if isKept || isCurrent {
             return Color.accentColor
         }
-        return isHovering ? Color.primary.opacity(0.28) : Color.primary.opacity(0.12)
+        if isHovering {
+            return colorScheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.24)
+        }
+        return colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.10)
     }
 
     private var borderWidth: CGFloat {
@@ -308,16 +344,16 @@ struct WallpaperGridTile: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             ZStack {
                 WallpaperThumbnailImage(
                     item: item,
                     thumbnailCache: thumbnailCache,
-                    maxPixelSize: 480,
+                    maxPixelSize: 560,
                     contentMode: .fill
                 )
                 .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 .overlay(
                     TileClickCatcher(
                         excludeTopRightCorner: isFavorite || isHovering,
@@ -326,7 +362,7 @@ struct WallpaperGridTile: View {
                     )
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
                         .strokeBorder(borderColor, lineWidth: borderWidth)
                         .allowsHitTesting(false)
                 )
@@ -335,24 +371,10 @@ struct WallpaperGridTile: View {
                 VStack {
                     HStack(alignment: .top, spacing: 6) {
                         if isKept {
-                            HStack(spacing: 4) {
-                                Image(systemName: "pin.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                Text("Kept")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .foregroundStyle(.primary)
-                            .allowsHitTesting(false)
+                            StudioBadgePill(text: "Kept", systemImage: "pin.fill", tint: .accentColor)
+                                .allowsHitTesting(false)
                         } else if isCurrent {
-                            Text("Current")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .foregroundStyle(.primary)
+                            StudioBadgePill(text: "Current")
                                 .allowsHitTesting(false)
                         }
 
@@ -365,18 +387,30 @@ struct WallpaperGridTile: View {
                                 Image(systemName: isFavorite ? "star.fill" : "star")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(isFavorite ? Color.yellow : Color.primary)
-                                    .frame(width: 26, height: 26)
+                                    .frame(width: 28, height: 28)
                                     .background(.ultraThinMaterial, in: Circle())
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.5)
+                                    )
                             }
                             .buttonStyle(.plain)
                             .help(isFavorite ? "Remove from Favorites" : "Add to Favorites")
                         }
                     }
-                    .padding(7)
+                    .padding(8)
 
                     Spacer()
                 }
             }
+            .shadow(
+                color: Color.black.opacity(isHovering ? (colorScheme == .dark ? 0.45 : 0.16) : (colorScheme == .dark ? 0.25 : 0.08)),
+                radius: isHovering ? 12 : 6,
+                x: 0,
+                y: isHovering ? 5 : 2
+            )
+            .scaleEffect(isHovering && !reduceMotion ? 1.012 : 1.0)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHovering)
 
             Text(item.fileName)
                 .font(.caption)
@@ -398,12 +432,19 @@ struct WallpaperGridView: View {
     @ObservedObject var engine: WallpaperEngine
     @ObservedObject var downloader: WallpaperDownloader
 
-    @ViewState private var previewItem: WallpaperItem?
-    @ViewState private var filter: WallpaperGridFilter = .all
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let gridColumns: [GridItem] = [
-        GridItem(.adaptive(minimum: 185, maximum: 240), spacing: 14)
-    ]
+    @ViewState private var previewItem: WallpaperItem?
+    @ViewState private var previewSearchResult: WallpaperSearchResult?
+    @ViewState private var filter: WallpaperGridFilter = .all
+    @ViewState private var tileWidth: Double = GalleryGridMetrics.defaultTileWidth
+    @ViewState private var apiKeyInput: String = ""
+    @ViewState private var isEditingAPIKey: Bool = false
+
+    private var gridColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: tileWidth, maximum: tileWidth + 70), spacing: 18)]
+    }
 
     private var displayedWallpapers: [WallpaperItem] {
         switch filter {
@@ -420,9 +461,14 @@ struct WallpaperGridView: View {
         return name.isEmpty ? url.path : name
     }
 
+    private var activeWallpaperItem: WallpaperItem? {
+        guard let path = engine.primaryActiveWallpaperPath else { return nil }
+        return library.item(forPath: path)
+    }
+
     private var currentWallpaperName: String {
         guard let path = engine.primaryActiveWallpaperPath else {
-            return "None selected"
+            return "No wallpaper selected"
         }
         return URL(fileURLWithPath: path).lastPathComponent
     }
@@ -435,18 +481,24 @@ struct WallpaperGridView: View {
         return "\(total) \(pictureWord) · \(favs) \(favWord)"
     }
 
+    private var canvasBackground: Color {
+        colorScheme == .dark ? Color(white: 0.10) : Color(nsColor: .underPageBackgroundColor)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             sidebarView
-                .frame(width: 264)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .frame(width: 288)
+                .background(VisualEffectSurface(material: .sidebar, blendingMode: .behindWindow))
 
             Divider()
+                .opacity(0.65)
 
             mainContentView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .underPageBackgroundColor))
+                .background(canvasBackground)
         }
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(item: $previewItem) { item in
             WallpaperPreviewView(
                 item: item,
@@ -455,15 +507,67 @@ struct WallpaperGridView: View {
                 engine: engine
             )
         }
+        .sheet(item: $previewSearchResult) { result in
+            SearchResultPreviewView(
+                result: result,
+                downloader: downloader
+            )
+        }
     }
 
-    // MARK: - Sidebar
+    // MARK: - Photomator-Style Sidebar
 
     private var sidebarView: some View {
         ScrollView(.vertical, showsIndicators: true) {
-            VStack(alignment: .leading, spacing: 18) {
-                // Quick action
-                VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 14) {
+                // Active wallpaper + Next Wallpaper quick card
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Group {
+                            if let activeItem = activeWallpaperItem {
+                                WallpaperThumbnailImage(
+                                    item: activeItem,
+                                    thumbnailCache: library.thumbnailCache,
+                                    maxPixelSize: 160,
+                                    contentMode: .fill
+                                )
+                            } else {
+                                ZStack {
+                                    Color.primary.opacity(0.08)
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .frame(width: 52, height: 34)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                        )
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Text("Now Playing")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                if settingsStore.settings.pinnedWallpaperPath != nil {
+                                    Text("Kept")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Color.accentColor.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            Text(currentWallpaperName)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+
                     Button {
                         engine.nextWallpaper()
                     } label: {
@@ -476,144 +580,22 @@ struct WallpaperGridView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .disabled(library.wallpapers.isEmpty)
-
-                    HStack(spacing: 6) {
-                        Text(currentWallpaperName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        if settingsStore.settings.pinnedWallpaperPath != nil {
-                            Text("Kept")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.16))
-                                .foregroundStyle(Color.accentColor)
-                                .clipShape(Capsule())
-                        }
-                    }
                 }
-
-                Divider()
-
-                // 5 Toggles down the side of the window
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("OPTIONS")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
-                    // 1. Change automatically + hourly/daily picker
-                    VStack(alignment: .leading, spacing: 8) {
-                        SidebarSwitchRow(
-                            title: "Change automatically",
-                            isOn: Binding(
-                                get: { settingsStore.settings.changeAutomatically },
-                                set: { settingsStore.setChangeAutomatically($0) }
-                            )
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            colorScheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.08),
+                            lineWidth: 0.75
                         )
+                )
 
-                        if settingsStore.settings.changeAutomatically {
-                            Picker("Interval", selection: Binding(
-                                get: { settingsStore.settings.changeInterval },
-                                set: { settingsStore.setChangeInterval($0) }
-                            )) {
-                                ForEach(ChangeInterval.allCases) { interval in
-                                    Text(interval.displayName).tag(interval)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
-                        }
-                    }
-
-                    // 2. Shuffle
-                    VStack(alignment: .leading, spacing: 3) {
-                        SidebarSwitchRow(
-                            title: "Shuffle",
-                            isOn: Binding(
-                                get: { settingsStore.settings.shuffle },
-                                set: { settingsStore.setShuffle($0) }
-                            )
-                        )
-                        Text("When off, goes in order by file name.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    // 3. Different picture on each screen
-                    VStack(alignment: .leading, spacing: 3) {
-                        SidebarSwitchRow(
-                            title: "Different picture on each screen",
-                            isOn: Binding(
-                                get: { settingsStore.settings.differentPerScreen },
-                                set: { settingsStore.setDifferentPerScreen($0) }
-                            )
-                        )
-                        Text("When off, every screen gets the same one.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    // 4. Favorites only
-                    VStack(alignment: .leading, spacing: 6) {
-                        SidebarSwitchRow(
-                            title: "Favorites only",
-                            isOn: Binding(
-                                get: { settingsStore.settings.favoritesOnly },
-                                set: { settingsStore.setFavoritesOnly($0) }
-                            )
-                        )
-
-                        if let notice = engine.favoritesFallbackNotice {
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: "info.circle")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 1)
-                                Text(notice)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        } else {
-                            Text("Uses only starred pictures for changes.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    // 5. Open when the Mac starts
-                    VStack(alignment: .leading, spacing: 4) {
-                        SidebarSwitchRow(
-                            title: "Open when the Mac starts",
-                            isOn: Binding(
-                                get: { settingsStore.settings.launchAtLogin },
-                                set: { settingsStore.setLaunchAtLogin($0) }
-                            )
-                        )
-
-                        if let loginError = settingsStore.launchAtLoginError {
-                            Text(loginError)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-
-                Divider()
-
-                // Download wallpapers section
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("DOWNLOAD")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
+                // Download panel
+                SidebarPanelCard(title: "Download", systemImage: "arrow.down.circle") {
                     Picker("Source", selection: Binding(
                         get: { settingsStore.settings.wallpaperSource },
                         set: { settingsStore.setWallpaperSource($0) }
@@ -627,17 +609,25 @@ struct WallpaperGridView: View {
                     .disabled(downloader.isBusy)
 
                     if settingsStore.settings.wallpaperSource == .wallhaven {
+                        let availableLevels = WallhavenPurity.availableLevels(
+                            hasAPIKey: settingsStore.hasWallhavenAPIKey
+                        )
                         Picker("Search level", selection: Binding(
-                            get: { settingsStore.settings.wallhavenPurity },
+                            get: {
+                                let current = settingsStore.settings.wallhavenPurity
+                                return availableLevels.contains(current) ? current : .safe
+                            },
                             set: { settingsStore.setWallhavenPurity($0) }
                         )) {
-                            ForEach(WallhavenPurity.allCases) { purity in
+                            ForEach(availableLevels) { purity in
                                 Text(purity.displayName).tag(purity)
                             }
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .disabled(downloader.isBusy)
+
+                        wallhavenAPIKeySection
                     } else {
                         SidebarSwitchRow(
                             title: "Safe search",
@@ -649,14 +639,43 @@ struct WallpaperGridView: View {
                         .disabled(downloader.isBusy)
                     }
 
-                    TextField("e.g. dark mountains", text: $downloader.searchQuery)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(downloader.isBusy)
-                        .onSubmit {
-                            if downloader.canStartSearch {
-                                downloader.startSearch()
+                    // Search field with icon and clear button
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+
+                        TextField("e.g. dark mountains", text: $downloader.searchQuery)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .disabled(downloader.isBusy)
+                            .onSubmit {
+                                if downloader.canStartSearch {
+                                    downloader.startSearch()
+                                }
                             }
+
+                        if !downloader.searchQuery.isEmpty && !downloader.isBusy {
+                            Button {
+                                downloader.searchQuery = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
                         }
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.black.opacity(0.28) : Color.white.opacity(0.85))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+                    )
 
                     HStack(spacing: 8) {
                         Button {
@@ -668,7 +687,8 @@ struct WallpaperGridView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                         .disabled(!downloader.canStartSearch)
 
                         if downloader.isBusy {
@@ -680,7 +700,7 @@ struct WallpaperGridView: View {
                     }
 
                     Text("4K+ landscape (3840×2160+) saved to \(folderDisplayName).")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -712,29 +732,132 @@ struct WallpaperGridView: View {
                     }
                 }
 
-                Divider()
+                // Options panel (all 5 toggles preserved)
+                SidebarPanelCard(title: "Options", systemImage: "slider.horizontal.3") {
+                    // 1. Change automatically + hourly/daily picker
+                    VStack(alignment: .leading, spacing: 8) {
+                        SidebarSwitchRow(
+                            title: "Change automatically",
+                            isOn: Binding(
+                                get: { settingsStore.settings.changeAutomatically },
+                                set: { settingsStore.setChangeAutomatically($0) }
+                            )
+                        )
 
-                // Folder section
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("FOLDER")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        if settingsStore.settings.changeAutomatically {
+                            Picker("Interval", selection: Binding(
+                                get: { settingsStore.settings.changeInterval },
+                                set: { settingsStore.setChangeInterval($0) }
+                            )) {
+                                ForEach(ChangeInterval.allCases) { interval in
+                                    Text(interval.displayName).tag(interval)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
+                    }
 
-                    HStack(spacing: 6) {
-                        Image(systemName: "folder")
+                    Divider().opacity(0.45)
+
+                    // 2. Shuffle
+                    VStack(alignment: .leading, spacing: 3) {
+                        SidebarSwitchRow(
+                            title: "Shuffle",
+                            isOn: Binding(
+                                get: { settingsStore.settings.shuffle },
+                                set: { settingsStore.setShuffle($0) }
+                            )
+                        )
+                        Text("When off, goes in order by file name.")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
+                    }
+
+                    Divider().opacity(0.45)
+
+                    // 3. Different picture on each screen
+                    VStack(alignment: .leading, spacing: 3) {
+                        SidebarSwitchRow(
+                            title: "Different picture on each screen",
+                            isOn: Binding(
+                                get: { settingsStore.settings.differentPerScreen },
+                                set: { settingsStore.setDifferentPerScreen($0) }
+                            )
+                        )
+                        Text("When off, every screen gets the same one.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Divider().opacity(0.45)
+
+                    // 4. Favorites only
+                    VStack(alignment: .leading, spacing: 5) {
+                        SidebarSwitchRow(
+                            title: "Favorites only",
+                            isOn: Binding(
+                                get: { settingsStore.settings.favoritesOnly },
+                                set: { settingsStore.setFavoritesOnly($0) }
+                            )
+                        )
+
+                        if let notice = engine.favoritesFallbackNotice {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "info.circle")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 1)
+                                Text(notice)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        } else {
+                            Text("Uses only starred pictures for changes.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Divider().opacity(0.45)
+
+                    // 5. Open when the Mac starts
+                    VStack(alignment: .leading, spacing: 4) {
+                        SidebarSwitchRow(
+                            title: "Open when the Mac starts",
+                            isOn: Binding(
+                                get: { settingsStore.settings.launchAtLogin },
+                                set: { settingsStore.setLaunchAtLogin($0) }
+                            )
+                        )
+
+                        if let loginError = settingsStore.launchAtLoginError {
+                            Text(loginError)
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+
+                // Folder panel
+                SidebarPanelCard(title: "Folder", systemImage: "folder") {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(folderDisplayName)
-                            .font(.callout.weight(.medium))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(settingsStore.settings.folderPath)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                             .truncationMode(.middle)
                     }
                     .help(settingsStore.settings.folderPath)
-
-                    Text(settingsStore.settings.folderPath)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
 
                     HStack(spacing: 8) {
                         Button("Choose…") {
@@ -749,11 +872,109 @@ struct WallpaperGridView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.top, 38)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 18)
         }
     }
 
-    // MARK: - Main Grid Area
+    private var wallhavenAPIKeySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if settingsStore.hasWallhavenAPIKey && !isEditingAPIKey {
+                HStack(spacing: 6) {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.green)
+                    Text("API key saved in Keychain")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Change") {
+                        apiKeyInput = ""
+                        isEditingAPIKey = true
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .disabled(downloader.isBusy)
+
+                    Button("Remove") {
+                        settingsStore.clearWallhavenAPIKey()
+                        apiKeyInput = ""
+                        isEditingAPIKey = false
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.red)
+                    .disabled(downloader.isBusy)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "lock.shield")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Text(settingsStore.hasWallhavenAPIKey ? "Update Wallhaven API key" : "Wallhaven API key (for NSFW)")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack(spacing: 6) {
+                        SecureField("Paste API key", text: $apiKeyInput)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .disabled(downloader.isBusy)
+                            .onSubmit {
+                                saveEnteredAPIKey()
+                            }
+
+                        Button("Save") {
+                            saveEnteredAPIKey()
+                        }
+                        .controlSize(.small)
+                        .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || downloader.isBusy)
+
+                        if isEditingAPIKey {
+                            Button("Cancel") {
+                                apiKeyInput = ""
+                                isEditingAPIKey = false
+                                settingsStore.wallhavenAPIKeyError = nil
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    if !settingsStore.hasWallhavenAPIKey {
+                        Text("Stored in macOS Keychain. Add a key to show NSFW.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
+            if let keyError = settingsStore.wallhavenAPIKeyError {
+                Text(keyError)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(colorScheme == .dark ? Color.black.opacity(0.20) : Color.black.opacity(0.03))
+        )
+    }
+
+    private func saveEnteredAPIKey() {
+        if settingsStore.saveWallhavenAPIKey(apiKeyInput) {
+            apiKeyInput = ""
+            isEditingAPIKey = false
+        }
+    }
+
+    // MARK: - Main Gallery Canvas
 
     @ViewBuilder
     private var mainContentView: some View {
@@ -765,113 +986,7 @@ struct WallpaperGridView: View {
     }
 
     private var searchResultsContentView: some View {
-        VStack(spacing: 0) {
-            // Top bar
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Search Results")
-                        .font(.title3.weight(.semibold))
-                    Text("\(downloader.activeSearchSource.displayName) · \"\(downloader.activeSearchTitle)\" · \(downloader.searchResults.count) shown")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                Spacer()
-
-                if !downloader.selectableResults.isEmpty {
-                    if downloader.selectedCount > 0 {
-                        Button("Clear") {
-                            downloader.clearSelection()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(downloader.isBusy)
-                    } else {
-                        Button("Select All") {
-                            downloader.selectAllAvailable()
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(downloader.isBusy)
-                    }
-                }
-
-                Button {
-                    downloader.downloadSelected()
-                } label: {
-                    if downloader.selectedCount > 0 {
-                        Text("Download selected (\(downloader.selectedCount))")
-                    } else {
-                        Text("Download selected")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!downloader.canDownloadSelected)
-
-                Button("Back to Wallpapers") {
-                    filter = .all
-                    downloader.closeSearchResults()
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .background(Color(nsColor: .windowBackgroundColor))
-
-            Divider()
-
-            // Status / progress / error banner
-            if let progressMessage = downloader.progressMessage {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(progressMessage)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(Color.primary.opacity(0.04))
-
-                Divider()
-            } else if let errorMessage = downloader.errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                    Text(errorMessage)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(Color.red.opacity(0.10))
-
-                Divider()
-            } else if let statusMessage = downloader.statusMessage {
-                HStack(spacing: 8) {
-                    Text(statusMessage)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if !downloader.savedResultIDs.isEmpty {
-                        Button("View Wallpapers") {
-                            filter = .all
-                            downloader.closeSearchResults()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 9)
-                .background(Color.primary.opacity(0.03))
-
-                Divider()
-            }
-
-            // Results body
+        Group {
             if downloader.searchResults.isEmpty && downloader.isSearching {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -883,7 +998,7 @@ struct WallpaperGridView: View {
             } else if downloader.searchResults.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 38))
+                        .font(.system(size: 40))
                         .foregroundStyle(.secondary)
                     Text("No results to show")
                         .font(.title3.weight(.semibold))
@@ -891,7 +1006,7 @@ struct WallpaperGridView: View {
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .frame(maxWidth: 380)
+                        .frame(maxWidth: 400)
                     Button("Back to Wallpapers") {
                         downloader.closeSearchResults()
                     }
@@ -902,22 +1017,27 @@ struct WallpaperGridView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 18) {
-                        LazyVGrid(columns: gridColumns, spacing: 16) {
+                    VStack(spacing: 22) {
+                        LazyVGrid(columns: gridColumns, spacing: 20) {
                             ForEach(downloader.searchResults) { result in
-                                SearchResultTile(
-                                    result: result,
-                                    thumbnailCache: downloader.thumbnailCache,
-                                    isSelected: downloader.isSelected(result),
-                                    isSaved: downloader.isSaved(result),
-                                    isDisabled: downloader.isDownloading,
-                                    onToggleSelection: {
-                                        downloader.toggleSelection(for: result)
-                                    },
-                                    onOpenPage: {
-                                        NSWorkspace.shared.open(result.pageURL)
-                                    }
-                                )
+                                galleryGridCell {
+                                    SearchResultTile(
+                                        result: result,
+                                        thumbnailCache: downloader.thumbnailCache,
+                                        isSelected: downloader.isSelected(result),
+                                        isSaved: downloader.isSaved(result),
+                                        isDisabled: downloader.isDownloading,
+                                        onOpenPreview: {
+                                            previewSearchResult = result
+                                        },
+                                        onToggleSelection: {
+                                            downloader.toggleSelection(for: result)
+                                        },
+                                        onOpenPage: {
+                                            downloader.openPage(for: result)
+                                        }
+                                    )
+                                }
                             }
                         }
 
@@ -929,71 +1049,124 @@ struct WallpaperGridView: View {
                                     if downloader.isSearching {
                                         ProgressView()
                                             .controlSize(.small)
+                                    } else {
+                                        Image(systemName: "plus.circle")
                                     }
                                     Text("Show 10 more")
                                 }
+                                .padding(.horizontal, 6)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.large)
                             .disabled(downloader.isBusy)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, 10)
                         }
                     }
-                    .padding(20)
+                    .padding(22)
+                }
+            }
+        }
+        .frostedGridHeader {
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Search Results")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("\(downloader.activeSearchSource.displayName) · \"\(downloader.activeSearchTitle)\" · \(downloader.searchResults.count) shown")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer()
+
+                    if !downloader.selectableResults.isEmpty {
+                        if downloader.selectedCount > 0 {
+                            Button("Clear") {
+                                downloader.clearSelection()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(downloader.isBusy)
+                        } else {
+                            Button("Select All") {
+                                downloader.selectAllAvailable()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(downloader.isBusy)
+                        }
+                    }
+
+                    Button {
+                        downloader.downloadSelected()
+                    } label: {
+                        if downloader.selectedCount > 0 {
+                            Text("Download selected (\(downloader.selectedCount))")
+                        } else {
+                            Text("Download selected")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!downloader.canDownloadSelected)
+
+                    Button("Back to Wallpapers") {
+                        filter = .all
+                        downloader.closeSearchResults()
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .padding(.top, 26)
+                .padding(.bottom, 12)
+                .padding(.horizontal, 22)
+
+                if let progressMessage = downloader.progressMessage {
+                    Divider().opacity(0.45)
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(progressMessage)
+                            .font(.callout)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 8)
+                } else if let errorMessage = downloader.errorMessage {
+                    Divider().opacity(0.45)
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(errorMessage)
+                            .font(.callout)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 8)
+                    .background(Color.red.opacity(0.10))
+                } else if let statusMessage = downloader.statusMessage {
+                    Divider().opacity(0.45)
+                    HStack(spacing: 8) {
+                        Text(statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if !downloader.savedResultIDs.isEmpty {
+                            Button("View Wallpapers") {
+                                filter = .all
+                                downloader.closeSearchResults()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 7)
                 }
             }
         }
     }
 
     private var localWallpapersContentView: some View {
-        VStack(spacing: 0) {
-            // Top bar
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Wallpapers")
-                        .font(.title3.weight(.semibold))
-                    Text(countSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if !library.wallpapers.isEmpty {
-                    Picker("Show", selection: $filter) {
-                        ForEach(WallpaperGridFilter.allCases) { option in
-                            Text(option.label).tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 170)
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .background(Color(nsColor: .windowBackgroundColor))
-
-            Divider()
-
-            // Error banner if needed
-            if let errorMessage = engine.lastErrorMessage ?? library.folderErrorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                    Text(errorMessage)
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                .background(Color.red.opacity(0.10))
-
-                Divider()
-            }
-
-            // Content body
+        Group {
             if library.folderMissing {
                 missingFolderEmptyState
             } else if library.wallpapers.isEmpty {
@@ -1002,27 +1175,88 @@ struct WallpaperGridView: View {
                 emptyFavoritesFilterState
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVGrid(columns: gridColumns, spacing: 16) {
+                    LazyVGrid(columns: gridColumns, spacing: 20) {
                         ForEach(displayedWallpapers) { item in
-                            WallpaperGridTile(
-                                item: item,
-                                thumbnailCache: library.thumbnailCache,
-                                isFavorite: settingsStore.isFavorite(item.path),
-                                isCurrent: engine.isCurrentWallpaper(item.path),
-                                isKept: engine.isPinnedWallpaper(item.path),
-                                onOpenPreview: {
-                                    previewItem = item
-                                },
-                                onDoubleClick: { windowScreen in
-                                    engine.setWallpaperFromDoubleClick(item, preferredScreen: windowScreen)
-                                },
-                                onToggleFavorite: {
-                                    settingsStore.toggleFavorite(item.path)
-                                }
-                            )
+                            galleryGridCell {
+                                WallpaperGridTile(
+                                    item: item,
+                                    thumbnailCache: library.thumbnailCache,
+                                    isFavorite: settingsStore.isFavorite(item.path),
+                                    isCurrent: engine.isCurrentWallpaper(item.path),
+                                    isKept: engine.isPinnedWallpaper(item.path),
+                                    onOpenPreview: {
+                                        previewItem = item
+                                    },
+                                    onDoubleClick: { windowScreen in
+                                        engine.setWallpaperFromDoubleClick(item, preferredScreen: windowScreen)
+                                    },
+                                    onToggleFavorite: {
+                                        settingsStore.toggleFavorite(item.path)
+                                    }
+                                )
+                            }
                         }
                     }
-                    .padding(20)
+                    .padding(22)
+                }
+            }
+        }
+        .frostedGridHeader {
+            VStack(spacing: 0) {
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Wallpapers")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text(countSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if !library.wallpapers.isEmpty {
+                        HStack(spacing: 6) {
+                            Image(systemName: "photo")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                            Slider(
+                                value: $tileWidth,
+                                in: GalleryGridMetrics.minTileWidth...GalleryGridMetrics.maxTileWidth
+                            )
+                            .frame(width: 86)
+                            .controlSize(.small)
+                            .help("Adjust thumbnail size")
+                            Image(systemName: "photo")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Picker("Show", selection: $filter) {
+                            ForEach(WallpaperGridFilter.allCases) { option in
+                                Text(option.label).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 164)
+                    }
+                }
+                .padding(.top, 26)
+                .padding(.bottom, 12)
+                .padding(.horizontal, 22)
+
+                if let errorMessage = engine.lastErrorMessage ?? library.folderErrorMessage {
+                    Divider().opacity(0.45)
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(errorMessage)
+                            .font(.callout)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 9)
+                    .background(Color.red.opacity(0.10))
                 }
             }
         }
@@ -1031,17 +1265,17 @@ struct WallpaperGridView: View {
     private var emptyFolderState: some View {
         VStack(spacing: 14) {
             Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 44))
+                .font(.system(size: 46))
                 .foregroundStyle(.secondary)
 
             Text("Your wallpaper folder is empty")
                 .font(.title3.weight(.semibold))
 
-            Text("Add JPG, PNG, or HEIC pictures to \(folderDisplayName) and they will appear here automatically.")
+            Text("Add JPG, PNG, or HEIC pictures to \(folderDisplayName), or search Wallhaven and Bing in the sidebar.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
+                .frame(maxWidth: 400)
 
             HStack(spacing: 10) {
                 Button("Open Folder") {
@@ -1065,7 +1299,7 @@ struct WallpaperGridView: View {
     private var missingFolderEmptyState: some View {
         VStack(spacing: 14) {
             Image(systemName: "folder.badge.questionmark")
-                .font(.system(size: 44))
+                .font(.system(size: 46))
                 .foregroundStyle(.secondary)
 
             Text("Wallpaper folder not found")
@@ -1099,7 +1333,7 @@ struct WallpaperGridView: View {
     private var emptyFavoritesFilterState: some View {
         VStack(spacing: 12) {
             Image(systemName: "star")
-                .font(.system(size: 38))
+                .font(.system(size: 40))
                 .foregroundStyle(.secondary)
 
             Text("No favorite wallpapers yet")

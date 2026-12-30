@@ -67,6 +67,7 @@ swiftc \
     -framework AppKit \
     -framework UniformTypeIdentifiers \
     -framework ImageIO \
+    -framework Security \
     "${SWIFT_FILES[@]}" \
     -o "$BINARY_PATH"
 

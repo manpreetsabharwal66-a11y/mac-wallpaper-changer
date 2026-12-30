@@ -8,6 +8,7 @@ import Foundation
 enum WallhavenPurity: String, CaseIterable, Codable, Identifiable, Sendable {
     case safe
     case sketchy
+    case nsfw
 
     var id: String { rawValue }
 
@@ -17,18 +18,30 @@ enum WallhavenPurity: String, CaseIterable, Codable, Identifiable, Sendable {
             return "Safe"
         case .sketchy:
             return "Sketchy"
+        case .nsfw:
+            return "NSFW"
         }
     }
 
     /// Wallhaven API `purity` bitmask: [sfw][sketchy][nsfw].
-    /// Both `100` (SFW only) and `110` (SFW + Sketchy) work publicly without an API key.
+    /// `100` (SFW) and `110` (SFW + Sketchy) work publicly; `111` (includes NSFW) requires a valid API key.
     var apiBitmask: String {
         switch self {
         case .safe:
             return "100"
         case .sketchy:
             return "110"
+        case .nsfw:
+            return "111"
         }
+    }
+
+    var requiresAPIKey: Bool {
+        self == .nsfw
+    }
+
+    static func availableLevels(hasAPIKey: Bool) -> [WallhavenPurity] {
+        hasAPIKey ? [.safe, .sketchy, .nsfw] : [.safe, .sketchy]
     }
 }
 
@@ -37,6 +50,7 @@ struct WallhavenWallpaper: Sendable, Hashable {
     let pageURL: URL
     let imageURL: URL
     let thumbnailURL: URL
+    let previewURL: URL
     let width: Int
     let height: Int
     let purity: String
@@ -55,6 +69,8 @@ struct WallhavenSearchPage: Sendable {
 
 enum WallhavenError: LocalizedError, Sendable {
     case invalidKeyword
+    case missingAPIKey
+    case invalidAPIKey
     case timedOut
     case networkUnreachable(String)
     case rateLimited
@@ -65,6 +81,10 @@ enum WallhavenError: LocalizedError, Sendable {
         switch self {
         case .invalidKeyword:
             return "Enter one or more keywords to search."
+        case .missingAPIKey:
+            return "NSFW search requires a Wallhaven API key. Paste and save your key in Wallhaven settings."
+        case .invalidAPIKey:
+            return "Your Wallhaven API key was rejected (HTTP 401). Please check your key and save it again."
         case .timedOut:
             return "Wallhaven stopped responding (request timed out). Please try again."
         case .networkUnreachable:
@@ -170,9 +190,17 @@ struct WallhavenClient: Sendable {
         keyword: String,
         page: Int,
         purity: WallhavenPurity = .safe,
+        apiKey: String? = nil,
         minWidth: Int = 3840,
         minHeight: Int = 2160
     ) async throws -> WallhavenSearchPage {
+        let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasKey = !(trimmedKey?.isEmpty ?? true)
+
+        if purity.requiresAPIKey && !hasKey {
+            throw WallhavenError.missingAPIKey
+        }
+
         guard let url = buildSearchURL(
             keyword: keyword,
             page: page,
@@ -187,6 +215,10 @@ struct WallhavenClient: Sendable {
         request.httpMethod = "GET"
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let trimmedKey, !trimmedKey.isEmpty {
+            // Send the API key in the HTTP header rather than in the URL query string.
+            request.setValue(trimmedKey, forHTTPHeaderField: "X-API-Key")
+        }
 
         let data: Data
         let response: URLResponse
@@ -208,6 +240,9 @@ struct WallhavenClient: Sendable {
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw WallhavenError.unexpectedResponse
+        }
+        if httpResponse.statusCode == 401 {
+            throw WallhavenError.invalidAPIKey
         }
         if httpResponse.statusCode == 429 {
             throw WallhavenError.rateLimited
@@ -240,7 +275,9 @@ struct WallhavenClient: Sendable {
             }
 
             let thumbString = item.thumbs.small ?? item.thumbs.large ?? item.thumbs.original ?? item.path
-            guard let thumbnailURL = URL(string: thumbString) else {
+            let previewString = item.thumbs.original ?? item.thumbs.large ?? item.path
+            guard let thumbnailURL = URL(string: thumbString),
+                  let previewURL = URL(string: previewString) else {
                 continue
             }
 
@@ -250,6 +287,7 @@ struct WallhavenClient: Sendable {
                     pageURL: pageURL,
                     imageURL: imageURL,
                     thumbnailURL: thumbnailURL,
+                    previewURL: previewURL,
                     width: item.dimensionX,
                     height: item.dimensionY,
                     purity: item.purity

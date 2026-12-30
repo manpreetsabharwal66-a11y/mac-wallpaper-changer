@@ -9,6 +9,7 @@ struct WallpaperSearchResult: Identifiable, Hashable, Sendable {
     let source: WallpaperSource
     let imageURL: URL
     let thumbnailURL: URL
+    let previewURL: URL
     let pageURL: URL
     let width: Int
     let height: Int
@@ -16,6 +17,10 @@ struct WallpaperSearchResult: Identifiable, Hashable, Sendable {
 
     var dimensionsText: String {
         "\(width) × \(height)"
+    }
+
+    var pageHostDisplay: String {
+        pageURL.host ?? pageURL.absoluteString
     }
 }
 
@@ -189,6 +194,7 @@ private struct SearchSessionState {
     let source: WallpaperSource
     let keyword: String
     let wallhavenPurity: WallhavenPurity
+    let wallhavenAPIKey: String?
     let bingSafeSearch: Bool
 
     var nextWallhavenPage: Int = 1
@@ -337,12 +343,20 @@ final class WallpaperDownloader: ObservableObject {
 
         let source = settingsStore.settings.wallpaperSource
         let purity = settingsStore.settings.wallhavenPurity
+        let apiKey = source == .wallhaven ? settingsStore.wallhavenAPIKey() : nil
         let safeSearch = settingsStore.settings.safeSearchEnabled
+
+        if source == .wallhaven && purity.requiresAPIKey && (apiKey?.isEmpty ?? true) {
+            errorMessage = WallhavenError.missingAPIKey.errorDescription
+            statusMessage = nil
+            return
+        }
 
         sessionState = SearchSessionState(
             source: source,
             keyword: keyword,
             wallhavenPurity: purity,
+            wallhavenAPIKey: apiKey,
             bingSafeSearch: safeSearch
         )
         searchResults = []
@@ -390,6 +404,54 @@ final class WallpaperDownloader: ObservableObject {
     func shutdown() {
         activeTask?.cancel()
         activeTask = nil
+    }
+
+    @discardableResult
+    func openPage(for result: WallpaperSearchResult) -> Bool {
+        NSWorkspace.shared.open(result.pageURL)
+    }
+
+    func loadLargePreviewImage(for result: WallpaperSearchResult) async -> NSImage? {
+        if let loaded = await thumbnailCache.loadImage(from: result.previewURL) {
+            return loaded
+        }
+        if result.previewURL != result.imageURL,
+           let fullLoaded = await thumbnailCache.loadImage(from: result.imageURL) {
+            return fullLoaded
+        }
+        return await thumbnailCache.loadImage(from: result.thumbnailURL)
+    }
+
+    func downloadSingle(_ result: WallpaperSearchResult) {
+        guard !isBusy, !savedResultIDs.contains(result.id) else { return }
+
+        let targetFolder = settingsStore.folderURL
+        let folderWasMissing = library.folderMissing
+        do {
+            try FileManager.default.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+            if folderWasMissing {
+                library.reloadAndWatch()
+            }
+        } catch {
+            errorMessage = "Could not access the selected folder: \(error.localizedDescription)"
+            statusMessage = nil
+            return
+        }
+
+        let keyword = sessionState?.keyword ?? trimmedQuery
+        isDownloading = true
+        errorMessage = nil
+        statusMessage = nil
+        progressMessage = "Downloading 1 wallpaper…"
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runSelectedDownloads(
+                [result],
+                keyword: keyword,
+                targetFolder: targetFolder
+            )
+        }
     }
 
     // MARK: - Download Selected
@@ -567,6 +629,7 @@ final class WallpaperDownloader: ObservableObject {
             keyword: session.keyword,
             page: pageToFetch,
             purity: session.wallhavenPurity,
+            apiKey: session.wallhavenAPIKey,
             minWidth: Self.minimumPixelWidth,
             minHeight: Self.minimumPixelHeight
         )
@@ -583,6 +646,7 @@ final class WallpaperDownloader: ObservableObject {
                 source: .wallhaven,
                 imageURL: wp.imageURL,
                 thumbnailURL: wp.thumbnailURL,
+                previewURL: wp.previewURL,
                 pageURL: wp.pageURL,
                 width: wp.width,
                 height: wp.height,
@@ -641,6 +705,7 @@ final class WallpaperDownloader: ObservableObject {
                 source: .bing,
                 imageURL: candidate.imageURL,
                 thumbnailURL: thumbURL,
+                previewURL: candidate.imageURL,
                 pageURL: candidate.pageURL,
                 width: width,
                 height: height,

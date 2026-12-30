@@ -112,8 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let hostingController = NSHostingController(rootView: rootView)
             let created = NSWindow(contentViewController: hostingController)
             created.title = "Mac Wallpaper Changer"
-            created.setContentSize(NSSize(width: 1020, height: 680))
-            created.minSize = NSSize(width: 760, height: 500)
+            created.titleVisibility = .hidden
+            created.titlebarAppearsTransparent = true
+            created.styleMask.insert(.fullSizeContentView)
+            created.isMovableByWindowBackground = true
+            created.setContentSize(NSSize(width: 1120, height: 740))
+            created.minSize = NSSize(width: 840, height: 540)
             created.isReleasedWhenClosed = false
             created.delegate = self
             created.center()
